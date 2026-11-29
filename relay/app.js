@@ -1,4 +1,4 @@
-// app.js v2.133.1396
+// app.js v2.133.1415
 'use strict';
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{});
 const app=document.getElementById('app');
@@ -117,8 +117,16 @@ function newMobileChat(){
  };
  app.append(dialog);dialog.showModal();dialog.querySelector('[name="name"]').value=OaclisSettings.text('Nuova chat');dialog.querySelector('[name="name"]').select();
 }
-function clearListJobs(){for(const view of chatJobIndicators.values())view.destroy();chatJobIndicators.clear();}
-function updateListJobs(){for(const [chat,view]of chatJobIndicators)view.update(authorizedJobs.filter(job=>job.chat_id===chat));}
+function clearListJobs(){for(const {view} of chatJobIndicators.values())view.destroy();chatJobIndicators.clear();}
+function updateListJobs(){
+ for(const [chat,{view,bell}] of chatJobIndicators){
+  const jobs=authorizedJobs.filter(job=>job.chat_id===chat);
+  const alert=jobs.find(job=>job.id==='oaclis-turn-alert'&&job.progress===null);
+  const mode=!alert?'off':alert.text==='push'||alert.text?.startsWith('push:')?'push':'visual';
+  if(bell.dataset.mode!==mode)bell.dataset.mode=mode;
+  view.update(jobs);
+ }
+}
 function renderAuthorizedChats(chats){
  const create=document.getElementById('new-chat');if(create)create.disabled=!authorizedChats.length;
  const list=document.getElementById('authorized-chats');
@@ -132,8 +140,11 @@ function renderAuthorizedChats(chats){
  for(const chat of chats){
   const li=document.createElement('li');li.className='authorized-row';
   const progress=document.createElement('span');progress.className='authorized-progress';
-  chatJobIndicators.set(chat.id,OaclisJobs.inline(progress));
-  li.append(chatButton(chat,()=>openConsole(chat)),progress);ul.append(li);
+  const button=chatButton(chat,()=>openConsole(chat));
+  const bell=document.createElement('span');bell.className='authorized-bell';bell.dataset.mode='off';bell.innerHTML=OaclisIcon('bell');
+  button.querySelector('.authorized-number').after(bell);
+  chatJobIndicators.set(chat.id,{view:OaclisJobs.inline(progress),bell});
+  li.append(button,progress);ul.append(li);
  }
  list.append(ul);updateListJobs();
 }
