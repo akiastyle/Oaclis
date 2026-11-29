@@ -1,4 +1,4 @@
-// app.js v2.133.1391
+// app.js v2.133.1392
 'use strict';
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{});
 const app=document.getElementById('app');
@@ -69,6 +69,7 @@ function notifyTurnAlerts(alerts=[]){
   let toast=document.getElementById('turn-alert-toast');
   if(!toast){toast=document.createElement('div');toast.id='turn-alert-toast';toast.setAttribute('role','status');toast.setAttribute('popover','manual');document.body.append(toast);}
   toast.textContent=name+' · '+OaclisSettings.text('Lavoro concluso');if(!toast.matches(':popover-open'))toast.showPopover();
+  new Audio("/job-complete.mp3").play().catch(()=>{});
   clearTimeout(alertTimer);alertTimer=setTimeout(()=>toast.hidePopover(),6000);
  }
 }
