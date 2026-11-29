@@ -1,4 +1,4 @@
-// web.rs v2.29.1947
+// web.rs v2.29.1951
 //! Browser UI adapter. Transfer decisions remain in the existing core modules.
 use crate::{
     devices::{self, Device},
@@ -198,6 +198,10 @@ pub fn serve(home: PathBuf) -> io::Result<()> {
             }
             if url == "/assets/oaclis-crown.png" {
                 answer_bytes(request, 200, include_bytes!("../ui/assets/oaclis-crown.png").to_vec(), "image/png");
+                return;
+            }
+            if url == "/job-complete.mp3" {
+                answer_bytes(request,200,include_bytes!("../relay/job-complete.mp3").to_vec(),"audio/mpeg");
                 return;
             }
             if url == "/feedback.mp3" {

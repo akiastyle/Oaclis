@@ -1,4 +1,4 @@
-// jobs.js v1.20.163
+// jobs.js v1.20.166
 'use strict';
 window.OaclisJobs=(()=>{
  const text=value=>OaclisSettings.text(value);
@@ -12,7 +12,8 @@ window.OaclisJobs=(()=>{
    let saved;try{saved=JSON.parse(localStorage.getItem(key));}catch{}
    if(saved?.event===event&&Number.isFinite(saved.until))return saved.until;
    const until=Date.now()+5000;try{localStorage.setItem(key,JSON.stringify({event,until}));}catch{}
-   window.OaclisReadAloud?.feedback();return until;
+   new Audio("/job-complete.mp3").play().catch(()=>{});
+   return until;
   };
   const promise=navigator.locks?.request?navigator.locks.request(key,claim).catch(claim):Promise.resolve(claim());
   completions.set(key,{event,promise});return promise;
