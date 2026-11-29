@@ -1,4 +1,4 @@
-// jobs.rs v1.25.258
+// jobs.rs v1.26.307
 //! Volatile tool telemetry, independent of AI execution and persistent chat state.
 use crate::invalid;
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,18 @@ impl Monitor {
         let finished=update.progress==Some(100.0);
         if finished&&jobs.get(&key).is_some_and(|record|record.update.progress==Some(100.0)){return Ok(json!({"ok":true,"stop":true}));}
         let record=Record{update,received:Instant::now(),updated_at:SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64};
+        let alert_key=(key.0.clone(),TURN_ALERT.to_owned());
+        if let Some(alert)=jobs.get_mut(&alert_key).filter(|alert|alert.update.progress.is_none()) {
+            let target=alert.update.text.strip_prefix("push:").or_else(||alert.update.text.strip_prefix("endpoint:"));
+            if target==Some(key.1.as_str()) {
+                alert.received=record.received;
+                if finished {
+                    alert.update.text=if alert.update.text.starts_with("push:"){"push-endpoint"}else{"endpoint-done"}.into();
+                    alert.update.progress=Some(100.0);
+                    alert.updated_at=record.updated_at;
+                }
+            }
+        }
         jobs.insert(key,record);Ok(if finished{json!({"ok":true,"stop":true})}else{json!({"ok":true})})
     }
     fn receive(&self,device:&crate::devices::Device,value:&Value)->io::Result<()> {
@@ -97,17 +109,28 @@ pub(crate) fn turn_alert(chat:&str,action:&str)->bool {
     let mut jobs=local().jobs.lock().unwrap();
     let key=(chat.to_owned(),TURN_ALERT.to_owned());
     let armed=jobs.get(&key).is_some_and(|record|record.update.progress.is_none()&&record.received.elapsed().as_secs()<3600);
+    let mode=jobs.get(&key).map(|record|record.update.text.as_str()).unwrap_or("");
+    let endpoint=mode.strip_prefix("endpoint:").or_else(||mode.strip_prefix("push:"));
     let progress=match action {
         "check"=>return armed,
-        "complete" if armed=>Some(100.0),
+        "watch"=>return armed&&endpoint.is_none(),
+        "complete" if armed&&endpoint.is_none()=>Some(100.0),
         "push" if armed=>None,
         "toggle" if !armed=>{if jobs.len()>=256&&!jobs.contains_key(&key){return false;}None},
-        "cancel-armed" if armed=>{jobs.remove(&key);return false;},
+        "cancel-armed" if armed&&endpoint.is_none()=>{jobs.remove(&key);return false;},
         "cancel"|"toggle"=>{jobs.remove(&key);return false;},
         _=>return false,
     };
-    let push=action=="push"||action=="complete"&&jobs.get(&key).is_some_and(|record|record.update.text=="push");
-    let update=Update{chat_id:chat.into(),id:TURN_ALERT.into(),text:if push{"push"}else{"Lavoro concluso"}.into(),progress};
+    let active_endpoint=||jobs.values()
+        .filter(|record|record.update.chat_id==chat&&record.update.id!=TURN_ALERT
+            &&record.received.elapsed().as_secs()<90&&record.update.progress.is_some_and(|progress|progress<100.0))
+        .max_by_key(|record|record.updated_at).map(|record|record.update.id.as_str());
+    let text=match action {
+        "push"=>endpoint.or_else(active_endpoint).map_or_else(||"push".into(),|id|format!("push:{id}")),
+        "toggle"=>active_endpoint().map_or_else(||"Lavoro concluso".into(),|id|format!("endpoint:{id}")),
+        _=>mode.to_owned(),
+    };
+    let update=Update{chat_id:chat.into(),id:TURN_ALERT.into(),text,progress};
     let updated_at=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
     jobs.insert(key,Record{update,received:Instant::now(),updated_at});
     progress.is_none()
@@ -124,6 +147,24 @@ pub(crate) fn retain(approved:&std::collections::BTreeSet<String>){local().peers
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn endpoint_push_waits_for_the_selected_job_not_the_codex_turn() {
+        let chat="endpoint-alert-fixture";
+        update(json!({"chat_id":chat,"id":"translations","text":"Running","progress":40})).unwrap();
+        assert!(turn_alert(chat,"toggle"));
+        assert!(turn_alert(chat,"push"));
+        assert!(!turn_alert(chat,"watch"));
+        turn_alert(chat,"complete");
+        turn_alert(chat,"cancel-armed");
+        update(json!({"chat_id":chat,"id":"other","text":"Done","progress":100})).unwrap();
+        assert!(turn_alert(chat,"check"));
+        update(json!({"chat_id":chat,"id":"translations","text":"Done","progress":100})).unwrap();
+        assert!(!turn_alert(chat,"check"));
+        let alerts=for_chat(chat);
+        let done=alerts.as_array().unwrap().iter().find(|row|row["id"]==TURN_ALERT).unwrap();
+        assert_eq!(done["text"],"push-endpoint");
+        assert_eq!(done["progress"],100.0);
+    }
     #[test]
     fn turn_alert_completes_once_and_cancellation_is_silent() {
         let chat="turn-alert-fixture";

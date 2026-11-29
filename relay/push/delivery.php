@@ -1,5 +1,5 @@
 <?php
-// delivery.php v1.0.0
+// delivery.php v1.0.2
 declare(strict_types=1);
 
 function pushSubscription(mixed $value): array {
@@ -23,7 +23,7 @@ function claimPushAlerts(array &$state): array {
         $phone['push_sent']=array_intersect_key($phone['push_sent']??[],$names);
         foreach ($state['jobs']??[] as $job) {
             $chat=$job['chat_id'];
-            if (!isset($names[$chat])||$job['id']!=='oaclis-turn-alert'||($job['text']??null)!=='push'||(float)$job['progress']!==100.0||
+            if (!isset($names[$chat])||$job['id']!=='oaclis-turn-alert'||!in_array($job['text']??null,['push','push-endpoint'],true)||(float)$job['progress']!==100.0||
                 (int)floor(microtime(true)*1000)-$job['updated_at']>90000||
                 ($phone['push_sent'][$chat]??0)>=$job['updated_at']) continue;
             $phone['push_sent'][$chat]=$job['updated_at'];

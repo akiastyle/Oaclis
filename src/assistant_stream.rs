@@ -1,4 +1,4 @@
-// assistant_stream.rs v1.15.350
+// assistant_stream.rs v1.15.360
 //! Bounded, on-demand observation of already loaded Codex threads; never starts a turn.
 use serde_json::{Value,json};
 use std::{collections::{BTreeMap,VecDeque},io,os::unix::net::UnixStream,path::Path,sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,Ordering}},thread,time::{Duration,Instant}};
@@ -138,7 +138,7 @@ fn follow(root:&Path,chat:&str,reader:&Reader)->io::Result<()> {
     let resumed=rpc(&mut socket,2,"thread/resume",json!({"threadId":chat,"excludeTurns":true}))?;
     if resumed["thread"]["status"]["type"]=="idle" {crate::jobs::turn_alert(chat,"cancel-armed");}
     {let mut feed=reader.feed.lock().unwrap();feed.work.clear();feed.event(chat,&json!({"method":"thread/status/changed","params":{"threadId":chat,"status":resumed["thread"]["status"]}}));feed.ready=true;}
-    while reader.touched.lock().unwrap().elapsed()<Duration::from_secs(30)||crate::jobs::turn_alert(chat,"check") {
+    while reader.touched.lock().unwrap().elapsed()<Duration::from_secs(30)||crate::jobs::turn_alert(chat,"watch") {
         match socket.read() {
             Ok(Message::Text(text))=>{if let Ok(value)=serde_json::from_str(&text){reader.feed.lock().unwrap().event(chat,&value);}},
             Err(tungstenite::Error::Io(error)) if matches!(error.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::TimedOut)=>{},
@@ -155,11 +155,15 @@ pub(crate) fn expire() {
 }
 pub(crate) fn toggle_alert(chat:&str)->io::Result<()> {
     if crate::jobs::turn_alert(chat,"check"){crate::jobs::turn_alert(chat,"cancel");return Ok(());}
+    if !crate::jobs::turn_alert(chat,"toggle"){return Err(io::Error::other("Troppi avvisi attivi"));}
+    if !crate::jobs::turn_alert(chat,"watch"){return Ok(());}
     if let Some(reader)=READERS.get_or_init(Default::default).lock().unwrap().get(chat) {
         let feed=reader.feed.lock().unwrap();
-        if feed.ready&&!feed.active{return Err(io::Error::other("Nessun lavoro in corso"));}
+        if feed.ready&&!feed.active{
+            crate::jobs::turn_alert(chat,"cancel-armed");
+            return Err(io::Error::other("Nessun lavoro in corso"));
+        }
     }
-    if !crate::jobs::turn_alert(chat,"toggle"){return Err(io::Error::other("Troppi avvisi attivi"));}
     snapshot(chat,None);
     if !READERS.get().unwrap().lock().unwrap().contains_key(chat){
         crate::jobs::turn_alert(chat,"cancel-armed");
