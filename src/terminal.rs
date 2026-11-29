@@ -1,4 +1,4 @@
-// terminal.rs v1.39.678
+// terminal.rs v1.40.731
 //! Persistent tmux sessions; browser disconnects never stop Codex.
 use crate::{devices::Device, invalid};
 use serde_json::{Value, json};
@@ -299,28 +299,35 @@ fn sgr() -> &'static regex::Regex {
     SGR.get_or_init(||regex::Regex::new(r"\x1b\[[0-9;:]*m").unwrap())
 }
 fn bounded_screen(plain: &str, ansi: Option<&str>) -> (String, Option<String>) {
-    let start=plain.char_indices().rev().nth(13999).map_or(0,|(index,_)|index);
-    let tail=plain[start..].to_owned();
-    let mut styling=None;
+    let mut start=plain.char_indices().rev().nth(13999).map_or(0,|(index,_)|index);
+    let fallback=&plain[start..];
     if let Some(ansi)=ansi {
-        let skip=plain.len()-tail.len();
-        let (mut consumed,mut cursor,mut prefix)=(0,0,String::new());
-        for code in sgr().find_iter(ansi) {
-            let text=code.start()-cursor;
-            if consumed+text>=skip {break;}
-            consumed+=text;
-            if matches!(code.as_str(),"\x1b[m"|"\x1b[0m") {prefix.clear();}
-            prefix.push_str(code.as_str());
-            cursor=code.end();
-        }
-        if let Some(rest)=ansi.get(cursor+skip.saturating_sub(consumed)..) {
-            prefix.push_str(rest);
-            // Keep the existing relay request bounded; oversized styling falls back to plain text.
-            if prefix.len()<=24000 {styling=Some(prefix);}
+        loop {
+            let (mut consumed,mut cursor,mut prefix)=(0,0,String::new());
+            for code in sgr().find_iter(ansi) {
+                let text=code.start()-cursor;
+                if consumed+text>=start {break;}
+                consumed+=text;
+                if matches!(code.as_str(),"\x1b[m"|"\x1b[0m") {prefix.clear();}
+                prefix.push_str(code.as_str());
+                cursor=code.end();
+            }
+            if let Some(rest)=ansi.get(cursor+start.saturating_sub(consumed)..) {
+                if prefix.len()+rest.len()<=24000 {
+                    prefix.push_str(rest);
+                    return (plain[start..].to_owned(),Some(prefix));
+                }
+            }
+            // Trim complete older lines before dropping color from the recent output.
+            let remaining=&plain[start..];
+            let Some(next)=remaining.as_bytes().iter().enumerate().skip(remaining.len()/8).find(|(_,b)|**b==b'\n').map(|(index,_)|index+1) else {break;};
+            if next>=remaining.len(){break;}
+            start+=next;
         }
     }
-    (tail, styling)
+    (fallback.to_owned(),None)
 }
+
 pub(crate) fn mobile_screen(value: &Value) -> Value {
     if value["stopped"]==true {return json!({"stopped":true});}
     if value["unchanged"]==true {return json!({"unchanged":true,"screen_revision":value["screen_revision"]});}
@@ -454,6 +461,16 @@ mod tests {
     fn attachment_preserves_bytes_and_rejects_unsafe_extensions() {
         assert_eq!(attachment_bytes("data:application/octet-stream;ext=mp3;base64,SUQz").unwrap(),("mp3",b"ID3".to_vec()));
         assert!(attachment_bytes("data:application/octet-stream;ext=../mp3;base64,SUQz").is_err());
+    }
+    #[test]
+    fn dense_color_prefers_recent_lines_to_unstyled_output() {
+        let ansi="\x1b[32mVerde\x1b[0m \x1b[31mRosso\x1b[0m\n".repeat(1400);
+        let plain=sgr().replace_all(&ansi,"");
+        let (tail,styled)=bounded_screen(&plain,Some(&ansi));
+        let styled=styled.unwrap();
+        assert!(styled.len()<=24000&&styled.contains("\x1b[32m"));
+        assert!(plain.ends_with(&tail));
+        assert_eq!(sgr().replace_all(&styled,""),tail);
     }
     #[test]
     fn mobile_color_tail_keeps_style_and_unicode_without_splitting_escape_codes() {
