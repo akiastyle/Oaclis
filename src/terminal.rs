@@ -1,4 +1,4 @@
-// terminal.rs v1.40.731
+// terminal.rs v1.40.738
 //! Persistent tmux sessions; browser disconnects never stop Codex.
 use crate::{devices::Device, invalid};
 use serde_json::{Value, json};
@@ -28,7 +28,7 @@ fn validate(value: &Value) -> io::Result<&str> {
     let chat = value["chat_id"].as_str().filter(|s| !s.is_empty() && s.len()<=160 && s.bytes().all(|b|b.is_ascii_alphanumeric() || b"_-".contains(&b)))
         .ok_or_else(||invalid("Chat non valida"))?;
     match value["action"].as_str() {
-        Some("open"|"read"|"reset"|"stop"|"engines"|"models"|"project"|"alert") => {},
+        Some("open"|"read"|"reset"|"stop"|"engines"|"models"|"project"|"alert"|"alert-push") => {},
         Some("create") => {crate::appearance::Appearance{label:value["text"].as_str().unwrap_or("").into(),icon:value["icon"].as_str().unwrap_or("").into(),color:value["color"].as_str().unwrap_or("").into(),..Default::default()}.validate()?;},
         Some("input") => {
             let text = value.get("text").map_or(Some(""),Value::as_str).ok_or_else(||invalid("Messaggio non valido"))?;
@@ -254,8 +254,9 @@ pub(crate) fn local(value: &Value) -> io::Result<Value> {
             access_flags(access)?;
             open(&home,&root,chat,&session,access,preferences["preferences"][chat]["console_model"].as_str().unwrap_or(""))?;
         },
-        "alert" => {
-            crate::assistant_stream::toggle_alert(chat)?;
+        "alert" => {crate::assistant_stream::toggle_alert(chat)?;},
+        "alert-push" => {
+            if !crate::jobs::turn_alert(chat,"push"){return Err(invalid("Avviso non più attivo"));}
         },
         "input" => {
             let text=value.get("text").and_then(Value::as_str).unwrap_or("");let key=value.get("key").and_then(Value::as_str).unwrap_or("");

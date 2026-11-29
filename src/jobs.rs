@@ -1,4 +1,4 @@
-// jobs.rs v1.25.254
+// jobs.rs v1.25.258
 //! Volatile tool telemetry, independent of AI execution and persistent chat state.
 use crate::invalid;
 use serde::{Deserialize, Serialize};
@@ -100,12 +100,14 @@ pub(crate) fn turn_alert(chat:&str,action:&str)->bool {
     let progress=match action {
         "check"=>return armed,
         "complete" if armed=>Some(100.0),
+        "push" if armed=>None,
         "toggle" if !armed=>{if jobs.len()>=256&&!jobs.contains_key(&key){return false;}None},
         "cancel-armed" if armed=>{jobs.remove(&key);return false;},
         "cancel"|"toggle"=>{jobs.remove(&key);return false;},
         _=>return false,
     };
-    let update=Update{chat_id:chat.into(),id:TURN_ALERT.into(),text:"Lavoro concluso".into(),progress};
+    let push=action=="push"||action=="complete"&&jobs.get(&key).is_some_and(|record|record.update.text=="push");
+    let update=Update{chat_id:chat.into(),id:TURN_ALERT.into(),text:if push{"push"}else{"Lavoro concluso"}.into(),progress};
     let updated_at=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
     jobs.insert(key,Record{update,received:Instant::now(),updated_at});
     progress.is_none()

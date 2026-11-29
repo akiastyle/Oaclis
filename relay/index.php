@@ -1,5 +1,5 @@
 <?php
-// index.php v1.9.845
+// index.php v1.9.870
 declare(strict_types=1);
 const ORIGIN = 'https://oaclis.krprojects.it';
 const PRIVATE_DIR = __DIR__ . '/../../.ac6d0ce49a137e5490ba0324';
@@ -14,6 +14,7 @@ $invitation=preg_match('~^/auth/([a-f0-9]{64})/?$~D',$path,$match)?$match[1]:'';
 if ($_SERVER['REQUEST_METHOD']==='GET' && empty($_COOKIE['__Host-OaclisDevice']) && empty($_COOKIE['__Host-Oaclis']) && $invitation==='') exit;
 umask(0077);
 $config=require PRIVATE_DIR.'/config.php';
+$pushKeys=is_file(PRIVATE_DIR.'/push-v1/keys.php')?require PRIVATE_DIR.'/push-v1/keys.php':[];
 $cookieKey=hash('sha256','oaclis-cookie-v1:'.$config['admin_hash'],true);
     function readCookie(mixed $value,string $key): array {
         if (!is_string($value) || !str_starts_with($value,'v1.') || strlen($value)>3800) return [];
@@ -120,7 +121,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (($record['status']??'')==='approved') rememberDevice($deviceId);
         $authenticated=$authenticated && ($record['status']??'')==='approved' && is_string($session['auth']['nonce']??null) && hash_equals($record['auth_token']??'',hash('sha256',$session['auth']['nonce']));
         if (!$authenticated) unset($session['auth']);
-        $result=[];
+        $result=[];$pushAlerts=[];
         if (in_array($action,['register-options','register','login-options','login'],true))
             $web=new \lbuchs\WebAuthn\WebAuthn('Oaclis','oaclis.krprojects.it',['none'],true);
         switch ($action) {
@@ -259,7 +260,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 break;
             }
             $operation=$input['operation']??''; $text=$input['text']??''; $key=$input['key']??'';
-            if (!in_array($operation,['open','read','stop','input','create','engines','models','project','alert'],true) || !is_string($text) || mb_strlen($text)>8000 || str_contains($text,"\0") || !in_array($key,['','Enter','Escape','Tab','Up','Down','Left','Right','BSpace','C-c','C-t','1','2','3','S-Left'],true)) throw new RuntimeException();
+            if (!in_array($operation,['open','read','stop','input','create','engines','models','project','alert','alert-push'],true) || !is_string($text) || mb_strlen($text)>8000 || str_contains($text,"\0") || !in_array($key,['','Enter','Escape','Tab','Up','Down','Left','Right','BSpace','C-c','C-t','1','2','3','S-Left'],true)) throw new RuntimeException();
             $signed=$input['signed']??null;
             if (!is_array($signed) || !is_string($signed['payload']??null) || strlen($signed['payload'])>786432 || !is_string($signed['signature']??null) || !preg_match('/^[a-f0-9]{128}$/D',$signed['signature'])) respond([],403);
             $packet=json_decode($signed['payload'],true,16,JSON_THROW_ON_ERROR);
@@ -277,7 +278,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $previous=$record['console']??[];
             // Only observations can be superseded; pending inputs remain exclusive.
-            if (($previous['until']??0)>time() && !isset($previous['result']) && !(in_array($operation,['input','create','engines','models','project','alert'],true) && ($previous['operation']??'')==='read')) respond(['error'=>'Attendi il completamento della richiesta.'],409);
+            if (($previous['until']??0)>time() && !isset($previous['result']) && !(in_array($operation,['input','create','engines','models','project','alert','alert-push'],true) && ($previous['operation']??'')==='read')) respond(['error'=>'Attendi il completamento della richiesta.'],409);
             $id=$packet['id'];
             $state['devices'][$deviceId]['console']=['id'=>$id,'chat_id'=>$chat,'operation'=>$operation,'until'=>min(time()+20,$session['auth']['until']),'signed'=>$signed];
             $result=['request_id'=>$id];
@@ -299,6 +300,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if (!is_array($row)||!is_string($row['chat_id']??null)||!is_string($row['id']??null)||!is_string($row['device_id']??null)||!preg_match('/^[A-Za-z0-9_-]{1,160}$/D',$row['chat_id'])||!preg_match('/^[A-Za-z0-9_-]{1,160}$/D',$row['id'])||!is_string($row['text']??null)||mb_strlen($row['text'])>2000||!is_int($row['updated_at']??null)||!is_bool($row['stale']??null)||(($row['progress']??null)!==null&&((!is_int($row['progress'])&&!is_float($row['progress']))||$row['progress']<0||$row['progress']>100))) throw new RuntimeException('Invalid tool status');
                 }
                 $state['jobs']=$jobs;$state['jobs_received']=time();
+                if ($pushKeys) {
+                    require_once PRIVATE_DIR.'/push-v1/delivery.php';
+                    $pushAlerts=claimPushAlerts($state);
+                }
             }
             foreach (($input['results']??[]) as $answer) {
                 $target=$answer['device']??''; $job=$state['devices'][$target]['console']??[];
@@ -358,10 +363,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $chats=$record['chats']??[];
             foreach ($chats as &$chat) $chat['active']=($state['console_security']['received_at']??0)>=time()-30&&in_array($chat['id'],$state['active_chats']??[],true);
             unset($chat);
-            $result=['message'=>'Accesso autorizzato','name'=>$record['name'],'time'=>gmdate('c'),'chats'=>$chats,'jobs'=>$jobs];
+            $result=['message'=>'Accesso autorizzato','name'=>$record['name'],'time'=>gmdate('c'),'chats'=>$chats,'jobs'=>$jobs,'push_key'=>$pushKeys['publicKey']??null,'push_enabled'=>isset($record['push'])];
+            break;
+        case 'push-enable':
+            if (!$authenticated || !$pushKeys) respond([],403);
+            require_once PRIVATE_DIR.'/push-v1/delivery.php';
+            $state['devices'][$deviceId]['push']=pushSubscription($input['subscription']??null);
+            $result=['ok'=>true];
             break;
         case 'logout':
-            if ($authenticated) {$state['devices'][$deviceId]['lastSeen']=0;unset($state['devices'][$deviceId]['auth_token'],$state['devices'][$deviceId]['console']);}
+            if ($authenticated) {$state['devices'][$deviceId]['lastSeen']=0;unset($state['devices'][$deviceId]['auth_token'],$state['devices'][$deviceId]['console'],$state['devices'][$deviceId]['push'],$state['devices'][$deviceId]['push_sent']);}
             unset($session['auth'],$session['challenge']);
             if (($record['status']??'')==='approved') rememberDevice($deviceId,true);
             $result=['ok'=>true];
@@ -381,6 +392,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         flock($db,LOCK_UN); fclose($db);
         writeCookie();
         echo json_encode($result,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+        if ($pushAlerts) {
+            if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
+            deliverPushAlerts($pushAlerts,$pushKeys);
+        }
     } catch (Throwable $e) { writeCookie(); @file_put_contents(PRIVATE_DIR.'/last-error.json',json_encode(['action'=>is_string($action??null)?substr($action,0,32):'','reason'=>substr($e->getMessage(),0,240),'line'=>$e->getLine(),'time'=>gmdate('c')]),LOCK_EX); error_log('Oaclis auth test: '.$e->getMessage()); http_response_code(400); echo '{"error":"Verifica non riuscita. Riprova."}'; }
     exit;
 }

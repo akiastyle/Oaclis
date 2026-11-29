@@ -1,4 +1,4 @@
-// app.js v2.132.1346
+// app.js v2.133.1391
 'use strict';
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{});
 const app=document.getElementById('app');
@@ -9,12 +9,12 @@ if(location.hash&&!authPage)location.replace('/auth'+location.hash);
 sessionStorage.removeItem('oaclis-test-admin');
 let invite=fragment.get('pair')||sessionStorage.getItem('oaclis-test-invite')||'';
 let code=localStorage.getItem('oaclis-test-code')||'';
-history.replaceState(null,'',location.pathname);
+history.replaceState(null,'',location.pathname+location.search);
 if(fragment.get('pair')&&fragment.get('pair')!==sessionStorage.getItem('oaclis-test-invite')){code='';localStorage.removeItem('oaclis-test-code');}
 if(invite)sessionStorage.setItem('oaclis-test-invite',invite);
 let timer,screenWakeLock=null,wakePending=false;
 const voice=OaclisVoice.create(),drafts=new Map();
-let alertTimer;
+let alertTimer,pushKey,pushRegistered=false;
 let authorizedJobs=[],chatJobIndicators=new Map();
 let authorizedChats=[],closeConsole=null,consoleWorkspace=null;
 const consolePositions=new Map(),imageDrafts=new Map();
@@ -49,6 +49,15 @@ async function api(action,body={},signal){
  OaclisMobileSecurity.update(result.security);
  if(action==='console'&&result.request_id!==JSON.parse(body.signed.payload).id)throw Object.assign(new Error(OaclisSettings.text('Collegamento temporaneamente non disponibile. Riprova.')),{status:409});
  return result;
+}
+async function enableTurnPush(){
+ if(!pushKey||!('Notification' in window)||!('PushManager' in window))throw Error('Notifiche push non disponibili.');
+ if(Notification.permission==='denied'||(Notification.permission==='default'&&await Notification.requestPermission()!=='granted'))throw Error('Permesso notifiche non concesso.');
+ if(pushRegistered)return;
+ const registration=await navigator.serviceWorker.ready;
+ const subscription=await registration.pushManager.getSubscription()||await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:buffer(pushKey)});
+ await api('push-enable',{subscription:subscription.toJSON()});
+ pushRegistered=true;
 }
 function notifyTurnAlerts(alerts=[]){
  for(const alert of alerts){
@@ -161,11 +170,17 @@ async function openConsole(chat,adjacent=false){
   if(active)saveDraft(active.chat.id,text.value);
   active=pane;view.activeConsole=pane.console;text.value=drafts.get(pane.chat.id)||'';text.setAttribute('aria-label',OaclisSettings.text('Messaggio')+' · '+pane.chat.name);
   for(const item of panes){const selected=item===pane;item.element.classList.toggle('is-active',selected);item.element.setAttribute('aria-current',String(selected));item.title.id=selected?'console-title':'';item.screen.id=selected?'console-screen':'';}
-  view.alertButton.setAttribute('aria-pressed',String(pane.alertArmed===true));
+  view.alertButton.dataset.mode=pane.alertMode||'off';
+  view.alertButton.setAttribute('aria-pressed',String(!!pane.alertMode));
   files.paint();bindVoice(pane.chat);form.querySelectorAll('textarea,button').forEach(element=>element.disabled=!pane.ready||pane.console.preparingImage===true);layout();return true;
  }
+ async function changeAlert(pane){
+  const push=pane.alertMode==='visual';
+  if(push)await enableTurnPush();
+  return runInput(()=>send(pane,push?'alert-push':'alert'));
+ }
  function add(selected,index=panes.length){
-  const element=OaclisTerminal.createPane({id:selected.id,name:selected.name,icon:OaclisTerminal.chatIcon(selected),onSplit:event=>{event.stopPropagation();toggleSplit();},onClose:()=>protectedView().catch(()=>location.replace('/auth'))},(action,body)=>['project','alert'].includes(action)?runInput(()=>send(pane,action,body)):action==='stop'?stopConsole(pane):submit(pane,body.key,action==='command'?body:null));
+  const element=OaclisTerminal.createPane({id:selected.id,name:selected.name,icon:OaclisTerminal.chatIcon(selected),onSplit:event=>{event.stopPropagation();toggleSplit();},onClose:()=>protectedView().catch(()=>location.replace('/auth'))},(action,body)=>action==='alert'?changeAlert(pane):action==='project'?runInput(()=>send(pane,action,body)):action==='stop'?stopConsole(pane):submit(pane,body.key,action==='command'?body:null));
   const title=element.querySelector('.console-title'),name=element.querySelector('.console-name');
   const saved=consolePositions.get(selected.id),pane={chat:selected,element,title,name,jobsStatus:element.jobsStatus,screen:element.querySelector('pre'),console:element.console,ready:false,closed:false,saved};
   panes.splice(index,0,pane);container.insertBefore(element,container.children[index]||null);
@@ -193,9 +208,12 @@ async function openConsole(chat,adjacent=false){
   if(request.image&&pane.console.image===request.image)files.set(null,pane.console);
   pane.reconnecting=false;if(pane.name.textContent!==pane.chat.name)pane.name.textContent=pane.chat.name;pane.jobsStatus.update(result.jobs);
   const alert=result.jobs?.find(job=>job.id==='oaclis-turn-alert');
-  pane.alertArmed=!!alert&&alert.progress===null;
-  if(pane===active)view.alertButton.setAttribute('aria-pressed',String(pane.alertArmed));
-  if(request.operation==='alert')return true;
+  pane.alertMode=alert&&alert.progress===null?(alert.text==='push'?'push':'visual'):null;
+  if(pane===active){
+   view.alertButton.dataset.mode=pane.alertMode||'off';
+   view.alertButton.setAttribute('aria-pressed',String(!!pane.alertMode));
+  }
+  if(['alert','alert-push'].includes(request.operation))return true;
   pane.console.render(result,request.operation,pane.saved);pane.saved=null;
   if(pane===active&&request.reader===voice.reader)voice.reader.update(result.speech,request.speechGeneration,request.operation==='input'&&typeof request.text==='string');
   pane.ready=true;
@@ -276,22 +294,29 @@ async function openConsole(chat,adjacent=false){
 }
 async function protectedView(){
  const x=await api('protected');
+ pushKey=x.push_key;pushRegistered=pushRegistered&&x.push_enabled===true;
  authorizedChats=x.chats||[];
  show(OaclisSettings.html('<header class="online-brand" aria-label="Oaclis"><img src="/icon-192.png" alt="" width="32" height="32"><span>aclis</span></header><div id="chat-tools"><button id="new-chat" class="secondary" type="button" aria-label="Nuova chat" title="Nuova chat">'+OaclisIcon('plus')+'</button><input id="chat-search" type="search" maxlength="160" aria-label="Cerca chat" placeholder="Cerca chat"></div><div id="authorized-chats" aria-live="polite"></div><button id="lock" class="secondary">Blocca accesso</button><small id="online-version" aria-label="Versione Oaclis"></small>'));
  document.getElementById('new-chat').onclick=newMobileChat;document.getElementById('new-chat').disabled=!authorizedChats.length;
  document.getElementById('chat-search').oninput=()=>renderAuthorizedChats(authorizedChats.filter(chat=>OaclisVoice.normalize(chat.name).includes(OaclisVoice.normalize(document.getElementById('chat-search').value))));
  document.getElementById('online-version').textContent='PWA '+app.dataset.pwaVersion;
  authorizedJobs=x.jobs||[];notifyTurnAlerts(authorizedJobs);renderAuthorizedChats(authorizedChats);bindVoice();
- document.getElementById('lock').onclick=e=>run(e.target,async()=>{clearTimeout(timer);voice.stop();drafts.clear();consolePositions.clear();await api('logout');location.replace('/auth');});
+ document.getElementById('lock').onclick=e=>run(e.target,async()=>{clearTimeout(timer);voice.stop();drafts.clear();consolePositions.clear();await api('logout');pushRegistered=false;location.replace('/auth');});
  const list=document.getElementById('authorized-chats');
  const refresh=async()=>{if(document.getElementById('authorized-chats')!==list)return;try{const data=await api('protected');if(document.getElementById('authorized-chats')!==list)return;authorizedChats=data.chats||[];authorizedJobs=data.jobs||[];notifyTurnAlerts(authorizedJobs);document.getElementById('chat-search').dispatchEvent(new Event('input'));timer=setTimeout(refresh,5000);}catch(e){if(document.getElementById('authorized-chats')!==list)return;if(e.status===403){clearTimeout(timer);voice.stop();show('');location.replace('/auth');}else{message(e.message,true);timer=setTimeout(refresh,5000);}}};
  timer=setTimeout(refresh,5000);
+ const chatId=new URLSearchParams(location.search).get('chat');
+ if(chatId){
+  history.replaceState(null,'',location.pathname);
+  const chat=authorizedChats.find(item=>item.id===chatId);
+  if(chat)await openConsole(chat);
+ }
 }
 async function deviceView(){
  if(!await OaclisMobileSecurity.hasKey(code)){show('');return;}
  const x=await api('status');
  show('');
  if(x.status!=='approved'){location.replace('/auth');return;}
- const data=await api('login-options');const c=await navigator.credentials.get(options(data));await api('login',credential(c));location.replace('/');
+ const data=await api('login-options');const c=await navigator.credentials.get(options(data));await api('login',credential(c));location.replace('/'+location.search);
 }
-(async()=>{try{if(invite)await registerView();else if(code){if(authPage)await deviceView();else try{await protectedView();}catch(e){if(e.status===403)location.replace('/auth');else throw e;}}}catch(e){if(invite){show(OaclisSettings.html('<h1>Abbina questo telefono</h1>'));message(e.message,true);}else{voice.stop();show('');}}})();
+(async()=>{try{if(invite)await registerView();else if(code){if(authPage)await deviceView();else try{await protectedView();}catch(e){if(e.status===403)location.replace('/auth'+location.search);else throw e;}}}catch(e){if(invite){show(OaclisSettings.html('<h1>Abbina questo telefono</h1>'));message(e.message,true);}else{voice.stop();show('');}}})();
