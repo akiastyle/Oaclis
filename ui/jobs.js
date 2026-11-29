@@ -1,4 +1,4 @@
-// jobs.js v1.20.166
+// jobs.js v1.20.170
 'use strict';
 window.OaclisJobs=(()=>{
  const text=value=>OaclisSettings.text(value);
@@ -52,7 +52,7 @@ window.OaclisJobs=(()=>{
   root.classList.add('jobs-inline');const rows=new Map();
   return {update(jobs=[]){
    const seen=new Set();
-   for(const job of jobs){const key=JSON.stringify([job.device_id,job.chat_id,job.id]);seen.add(key);let entry=rows.get(key);if(!entry){entry=indicator();rows.set(key,entry);root.append(entry.button);}entry.update(job);}
+   for(const job of jobs){if(job.id==='oaclis-turn-alert')continue;const key=JSON.stringify([job.device_id,job.chat_id,job.id]);seen.add(key);let entry=rows.get(key);if(!entry){entry=indicator();rows.set(key,entry);root.append(entry.button);}entry.update(job);}
    for(const [key,entry]of rows)if(!seen.has(key)){entry.destroy();rows.delete(key);}
    let next=root.firstChild;
    for(const key of [...rows.keys()].sort()){
@@ -70,7 +70,7 @@ window.OaclisJobs=(()=>{
   let stopped=false,timer,controller,loading=false;
   function render(jobs){
    const seen=new Set();
-   for(const job of jobs){
+   for(const job of jobs){if(job.id==='oaclis-turn-alert')continue;
     const key=JSON.stringify([job.device_id,job.chat_id,job.id]);seen.add(key);let entry=rows.get(key);
     if(!entry){const item=document.createElement('div');item.className='job-row';const icon=document.createElement('span');icon.className='job-icon';icon.setAttribute('aria-hidden','true');const name=document.createElement('span');name.className='job-name';const progress=indicator();item.append(icon,name,progress.button);root.insertBefore(item,message);entry={item,icon,name,progress};rows.set(key,entry);}
     if(entry.name.textContent!==job.text)entry.name.textContent=job.text;

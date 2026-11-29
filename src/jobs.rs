@@ -1,4 +1,4 @@
-// jobs.rs v1.23.218
+// jobs.rs v1.25.254
 //! Volatile tool telemetry, independent of AI execution and persistent chat state.
 use crate::invalid;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ impl Update {
     }
 }
 struct Record { update:Update, received:Instant, updated_at:u64 }
+const TURN_ALERT:&str="oaclis-turn-alert";
 struct PeerJobs { name:String, jobs:Vec<(Update,u64,bool)>, received:Instant }
 #[derive(Default)]
 struct Monitor { jobs:Mutex<BTreeMap<(String,String),Record>>, peers:Mutex<BTreeMap<String,PeerJobs>> }
@@ -46,7 +47,7 @@ impl Monitor {
                 "response":{"ok":true}
             }));
         }
-        let update=Update::parse(value)?;self.expire();let key=(update.chat_id.clone(),update.id.clone());
+        let update=Update::parse(value)?;if update.id==TURN_ALERT{return Err(invalid("Identificativo riservato"));}self.expire();let key=(update.chat_id.clone(),update.id.clone());
         let mut jobs=self.jobs.lock().unwrap();
         if jobs.len()>=256&&!jobs.contains_key(&key){return Err(invalid("Troppi lavori monitorati"));}
         let finished=update.progress==Some(100.0);
@@ -92,6 +93,23 @@ impl Monitor {
     }
 }
 fn local()->&'static Monitor {static LOCAL:OnceLock<Monitor>=OnceLock::new();LOCAL.get_or_init(Default::default)}
+pub(crate) fn turn_alert(chat:&str,action:&str)->bool {
+    let mut jobs=local().jobs.lock().unwrap();
+    let key=(chat.to_owned(),TURN_ALERT.to_owned());
+    let armed=jobs.get(&key).is_some_and(|record|record.update.progress.is_none()&&record.received.elapsed().as_secs()<3600);
+    let progress=match action {
+        "check"=>return armed,
+        "complete" if armed=>Some(100.0),
+        "toggle" if !armed=>{if jobs.len()>=256&&!jobs.contains_key(&key){return false;}None},
+        "cancel-armed" if armed=>{jobs.remove(&key);return false;},
+        "cancel"|"toggle"=>{jobs.remove(&key);return false;},
+        _=>return false,
+    };
+    let update=Update{chat_id:chat.into(),id:TURN_ALERT.into(),text:"Lavoro concluso".into(),progress};
+    let updated_at=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    jobs.insert(key,Record{update,received:Instant::now(),updated_at});
+    progress.is_none()
+}
 pub(crate) fn update(value:Value)->io::Result<Value>{local().update(value)}
 pub(crate) fn snapshot()->Value{local().snapshot()}
 pub(crate) fn reports()->Vec<Value>{local().collected(None,None)}
@@ -104,6 +122,22 @@ pub(crate) fn retain(approved:&std::collections::BTreeSet<String>){local().peers
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn turn_alert_completes_once_and_cancellation_is_silent() {
+        let chat="turn-alert-fixture";
+        assert!(turn_alert(chat,"toggle"));
+        assert!(turn_alert(chat,"check"));
+        turn_alert(chat,"complete");
+        assert!(!turn_alert(chat,"check"));
+        let done=for_chat(chat);
+        assert_eq!(done[0]["progress"],100.0);
+        turn_alert(chat,"complete");
+        assert_eq!(for_chat(chat),done);
+        assert!(turn_alert(chat,"toggle"));
+        turn_alert(chat,"cancel");
+        turn_alert(chat,"complete");
+        assert_eq!(for_chat(chat),json!([]));
+    }
     #[test]
     fn expiry_discards_silent_tools_and_peers_but_keeps_heartbeats() {
         let monitor=Monitor::default();

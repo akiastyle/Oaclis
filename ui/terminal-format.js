@@ -1,4 +1,4 @@
-// terminal-format.js v1.44.458
+// terminal-format.js v1.44.463
 "use strict";
 const OaclisTerminal = (() => {
   const chatOrder=new Intl.Collator('it',{numeric:true,sensitivity:'base'});
@@ -223,10 +223,15 @@ function consoleScreen(value){
    for(const [key,label]of [['Escape','Esc'],['1','1'],['2','2'],['3','3'],['C-c','Ctrl+C'],['S-Left','⇧←'],['C-t','Ctrl+T'],['/model','Mod'],['clearText','Canc']]){
     const button=document.createElement('button');button.type='button';button.className='icon-button';button.textContent=label;button.dataset.key=key;button.title=key==='/model'?'/model':key==='S-Left'?'Shift+←':key==='C-t'?'Ctrl+T · Transcript':label;button.setAttribute('aria-label',button.title);keys.append(button);
    }
+   const alert=document.createElement('button');alert.type='button';alert.className='icon-button console-alert';alert.innerHTML=OaclisIcon('bell');
+   alert.title=OaclisSettings.text('Avvisami a fine lavoro');alert.setAttribute('aria-label',alert.title);alert.setAttribute('aria-pressed','false');
+   alert.onclick=async()=>{alert.disabled=true;try{await view.command('alert');}catch(error){window.alert(error.message);}finally{alert.disabled=false;}};
+   keys.append(alert);view.alertButton=alert;
    const voice=document.createElement('span');voice.className='voice-controls';keys.append(voice);
    view.command=(action,value,chat=view.activeConsole)=>{
     switch(action){
      case 'send':return chat.send('input',{text:view.querySelector('textarea').value,key:'Enter'});
+     case 'alert':return chat.send('alert',{});
      case 'stopConsole':return chat.send('stop',{});
      case 'key':return value==='/model'?chat.send('command',{text:'/model',key:'Enter'}):chat.send(value==='C-c'?'stop':'input',{key:value});
      case 'clearText':

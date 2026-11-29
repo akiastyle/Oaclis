@@ -1,10 +1,10 @@
-// assistant_stream.rs v1.14.324
+// assistant_stream.rs v1.15.350
 //! Bounded, on-demand observation of already loaded Codex threads; never starts a turn.
 use serde_json::{Value,json};
 use std::{collections::{BTreeMap,VecDeque},io,os::unix::net::UnixStream,path::Path,sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,Ordering}},thread,time::{Duration,Instant}};
 use tungstenite::{Message,WebSocket};
 #[derive(Default)]
-struct Feed { sequence:u64, events:VecDeque<Value>, items:BTreeMap<String,(bool,String)>, work:BTreeMap<String,String>, waiting:bool, ready:bool }
+struct Feed { sequence:u64, events:VecDeque<Value>, items:BTreeMap<String,(bool,String)>, work:BTreeMap<String,String>, waiting:bool, ready:bool, active:bool }
 struct Reader { touched:Mutex<Instant>, started:Mutex<Instant>, running:AtomicBool, feed:Mutex<Feed> }
 fn activity_header(item:&Value,completed:bool)->Option<&'static str> {
     match item["type"].as_str()? {
@@ -49,8 +49,9 @@ impl Feed {
         let item=&params["item"];
         let eligible=item["type"]=="agentMessage";
         match value["method"].as_str() {
-            Some("turn/completed")=>{self.work.clear();self.waiting=false;},
-            Some("thread/status/changed")=>{self.waiting=params["status"]["activeFlags"].as_array().is_some_and(|flags|flags.iter().any(|flag|flag=="waitingOnApproval"||flag=="waitingOnUserInput"));if params["status"]["type"]!="active" {self.work.clear();}},
+            Some("turn/started")=>{self.active=true;},
+            Some("turn/completed")=>{self.active=false;self.work.clear();self.waiting=false;crate::jobs::turn_alert(chat,"complete");},
+            Some("thread/status/changed")=>{self.active=params["status"]["type"]=="active";self.waiting=params["status"]["activeFlags"].as_array().is_some_and(|flags|flags.iter().any(|flag|flag=="waitingOnApproval"||flag=="waitingOnUserInput"));if params["status"]["type"]!="active" {self.work.clear();}},
             Some("item/started"|"item/completed") if item["type"]!="agentMessage"=>{
                 if let Some(id)=item["id"].as_str() {
                     let completed=value["method"]=="item/completed";
@@ -135,8 +136,9 @@ fn follow(root:&Path,chat:&str,reader:&Reader)->io::Result<()> {
     let loaded=rpc(&mut socket,1,"thread/loaded/list",json!({}))?;
     if !loaded["data"].as_array().is_some_and(|ids|ids.iter().any(|id|id==chat)) {return Err(io::Error::other("Chat non attiva"));}
     let resumed=rpc(&mut socket,2,"thread/resume",json!({"threadId":chat,"excludeTurns":true}))?;
+    if resumed["thread"]["status"]["type"]=="idle" {crate::jobs::turn_alert(chat,"cancel-armed");}
     {let mut feed=reader.feed.lock().unwrap();feed.work.clear();feed.event(chat,&json!({"method":"thread/status/changed","params":{"threadId":chat,"status":resumed["thread"]["status"]}}));feed.ready=true;}
-    while reader.touched.lock().unwrap().elapsed()<Duration::from_secs(30) {
+    while reader.touched.lock().unwrap().elapsed()<Duration::from_secs(30)||crate::jobs::turn_alert(chat,"check") {
         match socket.read() {
             Ok(Message::Text(text))=>{if let Ok(value)=serde_json::from_str(&text){reader.feed.lock().unwrap().event(chat,&value);}},
             Err(tungstenite::Error::Io(error)) if matches!(error.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::TimedOut)=>{},
@@ -151,6 +153,20 @@ pub(crate) fn expire() {
         readers.lock().unwrap().retain(|_,reader|reader.running.load(Ordering::Relaxed)||reader.touched.lock().unwrap().elapsed()<Duration::from_secs(60));
     }
 }
+pub(crate) fn toggle_alert(chat:&str)->io::Result<()> {
+    if crate::jobs::turn_alert(chat,"check"){crate::jobs::turn_alert(chat,"cancel");return Ok(());}
+    if let Some(reader)=READERS.get_or_init(Default::default).lock().unwrap().get(chat) {
+        let feed=reader.feed.lock().unwrap();
+        if feed.ready&&!feed.active{return Err(io::Error::other("Nessun lavoro in corso"));}
+    }
+    if !crate::jobs::turn_alert(chat,"toggle"){return Err(io::Error::other("Troppi avvisi attivi"));}
+    snapshot(chat,None);
+    if !READERS.get().unwrap().lock().unwrap().contains_key(chat){
+        crate::jobs::turn_alert(chat,"cancel-armed");
+        return Err(io::Error::other("Osservazione chat non disponibile"));
+    }
+    Ok(())
+}
 pub(crate) fn snapshot(chat:&str,after:Option<u64>)->Value {
     let mut readers=READERS.get_or_init(Default::default).lock().unwrap();
     readers.retain(|_,r|r.running.load(Ordering::Relaxed)||r.touched.lock().unwrap().elapsed()<Duration::from_secs(60));
@@ -164,7 +180,7 @@ pub(crate) fn snapshot(chat:&str,after:Option<u64>)->Value {
         reader.running.store(true,Ordering::Relaxed);let worker=reader.clone();let chat=chat.to_owned();
         thread::spawn(move||{
             let root=std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).unwrap_or_else(||std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".codex"));
-            if let Err(error)=follow(&root,&chat,&worker){crate::state_transport::log(format!("Voce · {}: lettura non disponibile ({error})",crate::state_transport::chat_name(&chat)));}
+            if let Err(error)=follow(&root,&chat,&worker){crate::jobs::turn_alert(&chat,"cancel-armed");crate::state_transport::log(format!("Voce · {}: lettura non disponibile ({error})",crate::state_transport::chat_name(&chat)));}
             worker.feed.lock().unwrap().ready=false;worker.running.store(false,Ordering::Relaxed);
         });
     }

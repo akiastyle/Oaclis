@@ -1,4 +1,4 @@
-// console.js v3.144.2568
+// console.js v3.144.2575
 "use strict";
 // Shared controller state and API helpers are defined in app.js.
 const detachedConsoles=new Map(),returnedConsoleWindows=new WeakSet(),consoleWindowStops=new WeakMap();
@@ -291,6 +291,13 @@ async function openChatTerminal(connection, anchor, deviceId, embedded=false) {
       }
       panel.jobsStatus.update(result.jobs?.map(job=>job.device_id==='master'&&deviceId!=='master'?{...job,device_id:deviceId}:job));
       chat.render(result,value.action);
+      const alert=result.jobs?.find(job=>job.id==='oaclis-turn-alert'&&job.chat_id===chat.id);
+      panel.alertButton.setAttribute('aria-pressed',String(!!alert&&alert.progress===null));
+      if(alert?.progress===100&&chat.alertSeen!==alert.updated_at&&Date.now()-alert.updated_at<60000){
+        chat.alertSeen=alert.updated_at;
+        if(!matchMedia('(prefers-reduced-motion: reduce)').matches)panel.animate(['transparent','var(--accent)','transparent'].map(color=>({outline:'2px solid '+color})),{duration:720,iterations:5});
+        else notice(chatLabel(connection.entry)+' · '+OaclisSettings.text('Lavoro concluso'));
+      }
       window.OaclisLocalVoice?.update(panel,result,stamp,typeof value.text === "string");
       ready = true;
       form.querySelectorAll("textarea,button").forEach(e => e.disabled = false);
