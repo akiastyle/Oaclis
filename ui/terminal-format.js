@@ -1,4 +1,4 @@
-// terminal-format.js v1.44.433
+// terminal-format.js v1.44.458
 "use strict";
 const OaclisTerminal = (() => {
   const chatOrder=new Intl.Collator('it',{numeric:true,sensitivity:'base'});
@@ -132,17 +132,36 @@ function consoleScreen(value){
   }
   function attachImages(root,target,changed){
    const form=root.querySelector('form'),preview=form.querySelector('.console-attachment'),send=form.querySelector('.console-send');
-   function paint(){const image=target().image;preview.hidden=!image;if(image)preview.querySelector('img').src=image;else preview.querySelector('img').removeAttribute('src');}
+   const thumbnail=preview.querySelector('img'),fileIcon=document.createElement('span');
+   fileIcon.innerHTML=OaclisIcon('folder');preview.prepend(fileIcon);
+   function paint(){
+    const attachment=target().image,photo=attachment?.startsWith('data:image/jpeg;base64,');
+    preview.hidden=!attachment;fileIcon.hidden=!!photo;thumbnail.hidden=!photo;
+    if(photo)thumbnail.src=attachment;else thumbnail.removeAttribute('src');
+   }
    function set(image,chat=target()){chat.image=image;if(chat===target())paint();changed(chat);}
    async function receive(file,chat){
     chat.preparingImage=true;if(chat===target())send.disabled=true;
-    try{const image=await imageData(file);if(!chat.closed)set(image,chat);}
+    try{
+     let attachment;
+     if(file.type.startsWith('image/'))attachment=await imageData(file);
+     else {
+      if(file.size>512*1024)throw Error('File troppo grande. Limite: 512 KB.');
+      const extension=file.name.match(/\.([a-z0-9]{1,12})$/i)?.[1]||'bin';
+      const data=await new Promise((resolve,reject)=>{
+       const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=reject;reader.readAsDataURL(file);
+      });
+      attachment='data:application/octet-stream;ext='+extension+';base64,'+data;
+      if(attachment.length>699075)throw Error('File troppo grande. Limite: 512 KB.');
+     }
+     if(!chat.closed)set(attachment,chat);
+    }catch(error){if(!chat.closed)window.alert(error.message||'Allegato non valido.');}
     finally{chat.preparingImage=false;if(!chat.closed&&chat===target())send.disabled=false;}
    }
    function pick(camera){
     const chat=target();
     if(navigator.userActivation&&!navigator.userActivation.isActive){menu.show(camera?0:1);return;}
-    const input=document.createElement('input');input.type='file';input.accept='image/*';if(camera)input.setAttribute('capture','environment');
+    const input=document.createElement('input');input.type='file';if(camera){input.accept='image/*';input.setAttribute('capture','environment');}
     input.onchange=()=>{if(input.files.length)receive(input.files[0],chat);};input.click();
    }
    preview.querySelector('button').onclick=()=>set(null);

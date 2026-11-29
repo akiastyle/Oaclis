@@ -1,5 +1,5 @@
 <?php
-// index.php v1.9.829
+// index.php v1.9.837
 declare(strict_types=1);
 const ORIGIN = 'https://oaclis.krprojects.it';
 const PRIVATE_DIR = __DIR__ . '/../../.ac6d0ce49a137e5490ba0324';
@@ -265,9 +265,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($operation==='create' && (trim($text)==='' || mb_strlen($text)>160 || $key!=='' || isset($packet['image']) || !is_string($packet['icon']??'') || !preg_match('/^[a-z]*$/D',$packet['icon']??''))) respond([],400);
             if (isset($packet['image'])) {
                 $image=$packet['image'];
-                if ($operation!=='input' || $key!=='Enter' || !is_string($image) || strlen($image)>699075 || !str_starts_with($image,'data:image/jpeg;base64,')) respond([],400);
-                $bytes=base64_decode(substr($image,23),true);
-                if ($bytes===false || strlen($bytes)>524288 || !str_starts_with($bytes,"\xff\xd8\xff") || !str_ends_with($bytes,"\xff\xd9")) respond([],400);
+                if ($operation!=='input' || $key!=='Enter' || !is_string($image) || strlen($image)>699075) respond([],400);
+                $jpeg=str_starts_with($image,'data:image/jpeg;base64,');
+                if (!$jpeg && !preg_match('/^data:application\/octet-stream;ext=[a-z0-9]{1,12};base64,/i',$image)) respond([],400);
+                $bytes=base64_decode(substr($image,strpos($image,',')+1),true);
+                if ($bytes===false || strlen($bytes)>524288 || ($jpeg && (!str_starts_with($bytes,"\xff\xd8\xff") || !str_ends_with($bytes,"\xff\xd9")))) respond([],400);
             }
             $previous=$record['console']??[];
             // Only observations can be superseded; pending inputs remain exclusive.

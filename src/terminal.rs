@@ -1,4 +1,4 @@
-// terminal.rs v1.35.648
+// terminal.rs v1.39.672
 //! Persistent tmux sessions; browser disconnects never stop Codex.
 use crate::{devices::Device, invalid};
 use serde_json::{Value, json};
@@ -40,7 +40,7 @@ fn validate(value: &Value) -> io::Result<&str> {
     }
     if let Some(image)=value.get("image").filter(|image|!image.is_null()) {
         if value["action"]!="input" || value["key"]!="Enter" {return Err(invalid("Invio immagine non valido"));}
-        image_bytes(image.as_str().ok_or_else(||invalid("Immagine non valida"))?)?;
+        attachment_bytes(image.as_str().ok_or_else(||invalid("Immagine non valida"))?)?;
     }
     Ok(chat)
 }
@@ -51,14 +51,25 @@ pub(crate) fn image_bytes(value: &str) -> io::Result<Vec<u8>> {
     if bytes.len()>512*1024 || !bytes.starts_with(&[0xff,0xd8,0xff]) || !bytes.ends_with(&[0xff,0xd9]) {return Err(invalid("Immagine non valida"));}
     Ok(bytes)
 }
-fn save_image(value: &str) -> io::Result<PathBuf> {
+pub(crate) fn attachment_bytes(value:&str)->io::Result<(&str,Vec<u8>)> {
+    use base64::Engine;
+    if value.starts_with("data:image/jpeg;base64,"){return Ok(("jpg",image_bytes(value)?));}
+    let (extension,data)=value.strip_prefix("data:application/octet-stream;ext=").and_then(|value|value.split_once(";base64,")).ok_or_else(||invalid("Allegato non valido"))?;
+    if extension.is_empty()||extension.len()>12||!extension.bytes().all(|byte|byte.is_ascii_alphanumeric())||value.len()>699075 {
+        return Err(invalid("Allegato non valido"));
+    }
+    let bytes=base64::engine::general_purpose::STANDARD.decode(data).map_err(|_|invalid("Allegato non valido"))?;
+    if bytes.len()>512*1024{return Err(invalid("Allegato troppo grande"));}
+    Ok((extension,bytes))
+}
+fn save_attachment(value: &str) -> io::Result<PathBuf> {
     use std::io::Write;
     use std::os::unix::fs::DirBuilderExt;
     use sha2::{Digest,Sha256};
-    let bytes=image_bytes(value)?;
+    let (extension,bytes)=attachment_bytes(value)?;
     let home=env::var_os("HOME").map(PathBuf::from).ok_or_else(||invalid("HOME non definita"))?;
     let directory=home.join(".local/share/oaclis/attachments");fs::DirBuilder::new().recursive(true).mode(0o700).create(&directory)?;
-    let path=directory.join(format!("{}.jpg",Sha256::digest(&bytes).iter().map(|byte|format!("{byte:02x}")).collect::<String>()));
+    let path=directory.join(format!("{}.{extension}",Sha256::digest(&bytes).iter().map(|byte|format!("{byte:02x}")).collect::<String>()));
     let mut staged=crate::staging::StagedFile::new(&directory)?;staged.file.write_all(&bytes)?;staged.file.sync_all()?;
     fs::rename(&staged.path,&path)?;
     Ok(path)
@@ -246,7 +257,7 @@ pub(crate) fn local(value: &Value) -> io::Result<Value> {
             let text=value.get("text").and_then(Value::as_str).unwrap_or("");let key=value.get("key").and_then(Value::as_str).unwrap_or("");
             if let Some(image)=value["image"].as_str() {
                 if key!="Enter" {return Err(invalid("Invio immagine non valido"));}
-                let path=save_image(image)?;
+                let path=save_attachment(image)?;
                 paste(&target,path.to_str().ok_or_else(||invalid("Percorso immagine non valido"))?)?;
                 std::thread::sleep(Duration::from_millis(150));
             }
@@ -434,6 +445,11 @@ mod tests {
         assert!(validate(&json!({"action":"input","chat_id":"chat-1","text":"$(touch bad)","key":"Enter"})).is_ok());
         for key in ["1","2","3","S-Left","Tab","C-t"] {assert!(validate(&json!({"action":"input","chat_id":"chat-1","key":key})).is_ok());}
         assert!(validate(&json!({"action":"input","chat_id":"chat-1","key":"4"})).is_err());
+    }
+    #[test]
+    fn attachment_preserves_bytes_and_rejects_unsafe_extensions() {
+        assert_eq!(attachment_bytes("data:application/octet-stream;ext=mp3;base64,SUQz").unwrap(),("mp3",b"ID3".to_vec()));
+        assert!(attachment_bytes("data:application/octet-stream;ext=../mp3;base64,SUQz").is_err());
     }
     #[test]
     fn mobile_color_tail_keeps_style_and_unicode_without_splitting_escape_codes() {

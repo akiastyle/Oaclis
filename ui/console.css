@@ -1,4 +1,4 @@
-/* console.css v2.0.1685 */
+/* console.css v2.0.1686 */
 .oaclis-console,.voice-controls,.voice-dialog{--console-ink:var(--ink,var(--text));--console-line:var(--line,#ffffff26);--console-soft:var(--soft,#394247);--console-accent:var(--accent,var(--ink));color:var(--console-ink)}
 .oaclis-console[popover]:not(:popover-open){display:none}
 .oaclis-console{display:grid;grid-template-rows:minmax(0,1fr) auto auto;gap:8px;--console-input-radius:8px;--console-send-background:#54caba;--console-send-ink:#08231f;min-width:0;min-height:0;overflow:hidden}
@@ -34,6 +34,7 @@
 .console-attachment[hidden]{display:none}
 .console-attachment{z-index:1;position:absolute;left:8px;top:50%;transform:translateY(-50%);width:40px;height:40px}
 .console-attachment img{width:100%;height:100%;object-fit:cover;border-radius:6px}
+.console-attachment>span svg{width:100%;height:100%}
 .console-attachment button{position:absolute;right:-7px;top:-7px;width:22px;height:22px;padding:4px;border:1px solid var(--console-line);border-radius:50%;background:var(--panel);color:var(--console-ink)}
 .console-attachment button svg{width:12px;height:12px}
 .console-draft:has(.console-attachment:not([hidden])) textarea{padding-left:60px}

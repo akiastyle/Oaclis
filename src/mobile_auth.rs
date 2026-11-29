@@ -1,4 +1,4 @@
-// mobile_auth.rs v1.52.752
+// mobile_auth.rs v1.52.754
 //! Local mobile authority: QR-bound keys, chat grants and signed, non-replayable requests.
 use crate::invalid;
 use ring::{hmac, rand::{SecureRandom, SystemRandom}, signature};
@@ -144,7 +144,7 @@ impl Store {
         crate::terminal::validate_model(&command.model)?;
         if !matches!(command.engine.as_str(),""|"codex"|"claude"|"llamacpp") {return Err(invalid("Motore non valido"));}
         if command.action=="create"{crate::appearance::Appearance{label:command.text.clone(),icon:command.icon.clone(),..Default::default()}.validate()?;}
-        if let Some(image)=&command.image {crate::terminal::image_bytes(image)?;if command.key!="Enter" {return Err(invalid("Invio immagine non valido"));}}
+        if let Some(image)=&command.image {crate::terminal::attachment_bytes(image)?;if command.key!="Enter" {return Err(invalid("Invio immagine non valido"));}}
         let mut seen=self.seen.lock().unwrap();seen.retain(|_,until|*until>=now());
         let id=format!("{device}:{}",command.id);
         if seen.contains_key(&id) || seen.len()>=8192{return Err(invalid("Richiesta mobile gia' utilizzata"));}

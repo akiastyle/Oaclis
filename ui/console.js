@@ -1,4 +1,4 @@
-// console.js v3.144.2566
+// console.js v3.144.2568
 "use strict";
 // Shared controller state and API helpers are defined in app.js.
 const detachedConsoles=new Map(),returnedConsoleWindows=new WeakSet(),consoleWindowStops=new WeakMap();
@@ -325,7 +325,7 @@ async function openChatTerminal(connection, anchor, deviceId, embedded=false) {
   panel.consoleDraft=()=>({text:form.elements.text.value,image:chat.image});
   panel.restoreDraft=draft=>{
     if(typeof draft?.text==='string'&&draft.text.length<=8000)form.elements.text.value=draft.text;
-    files.set(typeof draft?.image==='string'&&draft.image.startsWith('data:image/jpeg;base64,')&&draft.image.length<=699075?draft.image:null);
+    files.set(typeof draft?.image==='string'&&/^data:(?:image\/jpeg;base64,|application\/octet-stream;ext=[a-z0-9]{1,12};base64,)/i.test(draft.image)&&draft.image.length<=699075?draft.image:null);
   };
   if(document.documentElement.dataset.consoleWindow){
     panel.sendWindowDraft=(returning=false)=>window.opener?.postMessage({kind:'oaclis-console-draft',returning:returning===true,discard:panel.consoleDiscard===true,chat_id:connection.entry.id,device_id:deviceId,active:panel.hasAttribute('data-window-active'),entry:{id:connection.entry.id,name:chatLabel(connection.entry)},draft:panel.consoleDraft()},location.origin);
