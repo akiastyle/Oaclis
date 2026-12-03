@@ -1,4 +1,4 @@
-// app.js v4.168.3272
+// app.js v4.168.3274
 "use strict";
 OaclisSettings.translate(document.body);
 let consoleWindow=null;
@@ -351,7 +351,7 @@ async function poll() {
   const saved = saveLinks;
   await saved;
   if (saved !== saveLinks) return;
-  const next = await api("status", {revisions:statusRevisions});
+  const next = await api("status", {revisions:statusRevisions,desktop_shot:true});
   if(next.desktop_shot)answerDesktopShot(next.desktop_shot);
   statusRevisions = {...next.revisions,shared:statusRevisions.shared};
   for (const device of data.devices) {
