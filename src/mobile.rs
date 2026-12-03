@@ -1,4 +1,4 @@
-// mobile.rs v1.24.662
+// mobile.rs v1.24.673
 //! Explicit mobile invitations. Relay credentials never enter browser responses or logs.
 use crate::invalid;
 use qrcode::{QrCode, render::svg};
@@ -177,7 +177,6 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
                 .map(|value|value.trim().to_owned())
                 .filter(|value|value.len()==64&&value.bytes().all(|byte|byte.is_ascii_hexdigit()));
             loop {
-                if let Some(answer)=crate::remote_desktop::take_answer(){results.push(answer);}
                 let mut active = false;
                 let jobs=authority.visible_jobs();
                 let active_chats=authority.active_chats();
@@ -202,9 +201,13 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
                         let chat_id=checked.as_ref().ok().and_then(|value|value["chat_id"].as_str()).map(str::to_owned);
                         if let Ok(value)=&checked {
                             if value["action"]=="desktop-shot" {
-                                if shot_device.as_deref()!=Some(device)||!crate::remote_desktop::offer(device,id,value["text"].as_str().unwrap_or("")) {
-                                    results.push(json!({"device":device,"id":id,"error":true}));
-                                }
+                                let image=(shot_device.as_deref()==Some(device))
+                                    .then(||crate::remote_desktop::snapshot(value["text"].as_str().unwrap_or("")))
+                                    .and_then(Result::ok);
+                                results.push(match image {
+                                    Some(image)=>json!({"device":device,"id":id,"desktop_image":image}),
+                                    None=>json!({"device":device,"id":id,"error":true}),
+                                });
                                 continue;
                             }
                         }

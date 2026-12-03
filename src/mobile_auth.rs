@@ -1,4 +1,4 @@
-// mobile_auth.rs v1.52.763
+// mobile_auth.rs v1.52.765
 //! Local mobile authority: QR-bound keys, chat grants and signed, non-replayable requests.
 use crate::invalid;
 use ring::{hmac, rand::{SecureRandom, SystemRandom}, signature};
@@ -135,7 +135,7 @@ impl Store {
             || !matches!(command.action.as_str(),"open"|"read"|"stop"|"input"|"create"|"engines"|"models"|"project"|"alert"|"alert-push"|"desktop-shot")
             || !matches!(command.key.as_str(),""|"Enter"|"Escape"|"Tab"|"Up"|"Down"|"Left"|"Right"|"BSpace"|"C-c"|"C-t"|"1"|"2"|"3"|"S-Left")
             || (!matches!(command.action.as_str(),"input"|"create"|"project"|"desktop-shot") && (!command.text.is_empty() || !command.key.is_empty() || command.image.is_some()))
-            || (command.action=="desktop-shot"&&(!command.key.is_empty()||command.image.is_some()||!command.text.starts_with("v=0")))
+            || (command.action=="desktop-shot"&&(!command.key.is_empty()||command.image.is_some()||!crate::remote_desktop::page_url(&command.text)))
             || (command.action=="project" && (!command.key.is_empty() || command.image.is_some()))
             || (command.action=="create" && (!command.key.is_empty() || command.image.is_some() || command.text.trim().is_empty() || command.text.chars().count()>160))
             || (command.action!="create"&&(!command.icon.is_empty()||!command.model.is_empty()||!command.engine.is_empty())) {

@@ -1,5 +1,5 @@
 <?php
-// index.php v1.9.886
+// index.php v1.9.914
 declare(strict_types=1);
 const ORIGIN = 'https://oaclis.krprojects.it';
 const PRIVATE_DIR = __DIR__ . '/../../.ac6d0ce49a137e5490ba0324';
@@ -116,6 +116,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $raw=readState();
         $originalState=json_decode($raw,true,64,JSON_THROW_ON_ERROR);
         $state=$originalState;
+        foreach ($state['devices'] as &$phone) {
+            if (isset($phone['console']['result']['desktop_image_sealed'])&&($phone['console']['until']??0)<time()) unset($phone['console']);
+        }
+        unset($phone);
         if (($state['jobs_received']??0)<time()-3600) unset($state['jobs'],$state['jobs_received']);
         $record=$state['devices'][$deviceId]??null;
         if (($record['status']??'')==='approved') rememberDevice($deviceId);
@@ -253,6 +257,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 if (($record['lastSeen']??0)<time()-10) $state['devices'][$deviceId]['lastSeen']=time();
                 $result=isset($job['result'])?$job['result']:['pending'=>true];
+                if (($job['operation']??'')==='desktop-shot'&&isset($result['desktop_image_sealed'])) {
+                    $state['devices'][$deviceId]['console']['result']=['error'=>'Schermata già ritirata.'];
+                    $rawShot=base64_decode($result['desktop_image_sealed'],true);
+                    $key=hash_hmac('sha256','oaclis-page-shot',$cookieKey,true);
+                    $image=($job['until']??0)>=time()&&($state['desktop_shot_device']??null)===$deviceId&&is_string($rawShot)
+                        ?openssl_decrypt(substr($rawShot,28),'aes-256-gcm',$key,OPENSSL_RAW_DATA,substr($rawShot,0,12),substr($rawShot,12,16),$deviceId.':'.$job['id']):false;
+                    $result=is_string($image)?['desktop_image'=>$image]:['error'=>'Schermata scaduta. Riprova.'];
+                }
                 if (isset($job['result'])) {
                     $allowed=array_column($record['chats']??[],'id');
                     $result['turn_alerts']=array_values(array_filter($state['jobs']??[],fn($row)=>($row['id']??'')==='oaclis-turn-alert'&&in_array($row['chat_id']??null,$allowed,true)));
@@ -261,7 +273,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $operation=$input['operation']??''; $text=$input['text']??''; $key=$input['key']??'';
             if (!in_array($operation,['open','read','stop','input','create','engines','models','project','alert','alert-push','desktop-shot'],true) || !is_string($text) || mb_strlen($text)>8000 || str_contains($text,"\0") || !in_array($key,['','Enter','Escape','Tab','Up','Down','Left','Right','BSpace','C-c','C-t','1','2','3','S-Left'],true)) throw new RuntimeException();
-            if ($operation==='desktop-shot'&&($state['desktop_shot_device']??null)!==$deviceId) respond([],403);
+            if ($operation==='desktop-shot'&&(($state['desktop_shot_device']??null)!==$deviceId||!str_starts_with($text,'http://localhost/')||strlen($text)>2048)) respond([],403);
             $signed=$input['signed']??null;
             if (!is_array($signed) || !is_string($signed['payload']??null) || strlen($signed['payload'])>786432 || !is_string($signed['signature']??null) || !preg_match('/^[a-f0-9]{128}$/D',$signed['signature'])) respond([],403);
             $packet=json_decode($signed['payload'],true,16,JSON_THROW_ON_ERROR);
@@ -313,10 +325,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (($job['id']??'')!==($answer['id']??null) || ($job['until']??0)<time() || ($state['devices'][$target]['status']??'')!=='approved' || !in_array($job['chat_id'],array_column($state['devices'][$target]['chats']??[],'id'),true)) continue;
                 unset($state['devices'][$target]['console']['signed']);
                 if (($job['operation']??'')==='desktop-shot') {
-                    $sdp=$answer['desktop_answer']??null;
-                    $state['devices'][$target]['console']['result']=($state['desktop_shot_device']??null)===$target&&
-                        is_string($sdp)&&strlen($sdp)<=16000&&str_starts_with($sdp,'v=0')?
-                        ['desktop_answer'=>$sdp]:['error'=>'Schermata non disponibile.'];
+                    $image=$answer['desktop_image']??null;
+                    $sealed=false;
+                    if (($state['desktop_shot_device']??null)===$target&&is_string($image)&&strlen($image)<=524312&&str_starts_with($image,'data:image/jpeg;base64,')) {
+                        $iv=random_bytes(12);$tag='';
+                        $key=hash_hmac('sha256','oaclis-page-shot',$cookieKey,true);
+                        $cipher=openssl_encrypt($image,'aes-256-gcm',$key,OPENSSL_RAW_DATA,$iv,$tag,$target.':'.$job['id'],16);
+                        if (is_string($cipher)) $sealed=base64_encode($iv.$tag.$cipher);
+                    }
+                    $state['devices'][$target]['console']['result']=is_string($sealed)?
+                        ['desktop_image_sealed'=>$sealed]:['error'=>'Schermata non disponibile.'];
                     continue;
                 }
                 if (($job['operation']??'')==='create' && is_array($answer['new_chat']??null)) {

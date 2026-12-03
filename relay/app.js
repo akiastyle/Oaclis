@@ -1,4 +1,4 @@
-// app.js v2.134.1445
+// app.js v2.136.1495
 'use strict';
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{});
 const app=document.getElementById('app');
@@ -16,6 +16,7 @@ let timer,screenWakeLock=null,wakePending=false;
 const voice=OaclisVoice.create(),drafts=new Map();
 let alertTimer,pushKey,pushRegistered=false;
 let authorizedJobs=[],chatJobIndicators=new Map();
+let localPagePreview=false;
 let authorizedChats=[],closeConsole=null,consoleWorkspace=null;
 const consolePositions=new Map(),imageDrafts=new Map();
 function saveDraft(chatId,value){if(value)drafts.set(chatId,value);else drafts.delete(chatId);}
@@ -196,6 +197,13 @@ async function openConsole(chat,adjacent=false){
   const title=element.querySelector('.console-title'),name=element.querySelector('.console-name');
   const saved=consolePositions.get(selected.id),pane={chat:selected,element,title,name,jobsStatus:element.jobsStatus,screen:element.querySelector('pre'),console:element.console,ready:false,closed:false,saved};
   panes.splice(index,0,pane);container.insertBefore(element,container.children[index]||null);
+  pane.screen.addEventListener('click',event=>{
+   const link=event.target.closest('a');
+   if(!localPagePreview||!link?.href.startsWith('http://localhost/'))return;
+   event.preventDefault();
+   if(inputBusy||!pane.ready)return;
+   runInput(()=>send(pane,'desktop-shot',{text:link.href})).catch(error=>message(error.message,true));
+  });
   pane.console.follow=saved?.follow??true;pane.console.image=imageDrafts.get(selected.id)||null;
   element.addEventListener('click',event=>{if(!event.target.closest('button'))activate(pane);});element.addEventListener('focusin',event=>{if(!event.target.closest('button'))activate(pane);});
   return pane;
@@ -209,6 +217,10 @@ async function openConsole(chat,adjacent=false){
   if(request.operation==='project')return result;
   if(request.operation==='create')return result.new_chat;
   if(request.operation==='engines'||request.operation==='models')return result;
+  if(request.operation==='desktop-shot'){
+   if(!request.pane.closed)showPagePreview(result.desktop_image);
+   return true;
+  }
   const pane=request.pane;if(pane.closed)return true;
   if(request.operation==='stop'||result.stopped===true){
    pane.console.reset();pane.saved=null;
@@ -304,41 +316,21 @@ async function openConsole(chat,adjacent=false){
  const resume=()=>{if(closed)return;clearTimeout(pollTimer);if(document.hidden)reading?.abort();else{keepConsoleAwake();poll();}};document.addEventListener('visibilitychange',resume);
  const pane=add(chat);activate(pane);keepConsoleAwake();const ready=await send(pane,'open');schedulePoll(ready?200:1000);
 }
-async function showDesktopShot(base){
- const peer=new RTCPeerConnection(),channel=peer.createDataChannel('oaclis-desktop-shot');
- let timeout,receive;
- try{
-  const sdp=await OaclisTerminal.gatherIce(peer,await peer.createOffer());
-  const request=await api('console',{chat_id:base.id,operation:'desktop-shot',text:sdp});
-  const result=await consoleResult(base.id,request.request_id);
-  if(!result.desktop_answer)throw Error(result.error||'Apri Oaclis sul master e riprova.');
-  receive=new Promise((resolve,reject)=>{
-   timeout=setTimeout(()=>reject(Error('Collegamento diretto non disponibile.')),7000);
-   channel.onmessage=event=>resolve(event.data);
-   channel.onclose=()=>reject(Error('Cattura del master non disponibile.'));
-  });
-  // Install the receiver before the answer can open the data channel.
-  const [imageData]=await Promise.all([receive,peer.setRemoteDescription({type:'answer',sdp:result.desktop_answer})]);
-  if(typeof imageData!=='string'||imageData.length>262144||!imageData.startsWith('data:image/jpeg;base64,'))throw Error('Schermata non valida.');
-  const dialog=document.createElement('dialog');dialog.className='voice-dialog desktop-shot';dialog.setAttribute('aria-label','Schermata del master');
-  const close=document.createElement('button');close.type='button';close.className='voice-close secondary';close.setAttribute('aria-label','Chiudi');close.innerHTML=OaclisIcon('close');close.onclick=()=>dialog.close();
-  const image=document.createElement('img');image.alt='Schermata del master';image.src=imageData;
-  dialog.append(close,image);app.append(dialog);dialog.showModal();
-  const expiry=setTimeout(()=>dialog.close(),30000);
-  dialog.addEventListener('close',()=>{clearTimeout(expiry);image.removeAttribute('src');dialog.remove();},{once:true});
- }finally{clearTimeout(timeout);peer.close();}
+function showPagePreview(imageData){
+ if(typeof imageData!=='string'||imageData.length>524312||!imageData.startsWith('data:image/jpeg;base64,'))throw Error('Schermata non valida.');
+ const dialog=document.createElement('dialog');dialog.className='voice-dialog desktop-shot';dialog.setAttribute('aria-label','Anteprima della pagina');
+ const close=document.createElement('button');close.type='button';close.className='voice-close secondary';close.setAttribute('aria-label','Chiudi');close.innerHTML=OaclisIcon('close');close.onclick=()=>dialog.close();
+ const image=document.createElement('img');image.alt='Anteprima della pagina';image.src=imageData;
+ dialog.append(close,image);app.append(dialog);dialog.showModal();
+ const expiry=setTimeout(()=>dialog.close(),30000);
+ dialog.addEventListener('close',()=>{clearTimeout(expiry);image.removeAttribute('src');dialog.remove();},{once:true});
 }
 async function protectedView(){
  const x=await api('protected');
+ localPagePreview=x.desktop_shot===true;
  pushKey=x.push_key;pushRegistered=pushRegistered&&x.push_enabled===true;
  authorizedChats=x.chats||[];
  show(OaclisSettings.html('<header class="online-brand" aria-label="Oaclis"><img src="/icon-192.png" alt="" width="32" height="32"><span>aclis</span></header><div id="chat-tools"><button id="new-chat" class="secondary" type="button" aria-label="Nuova chat" title="Nuova chat">'+OaclisIcon('plus')+'</button><input id="chat-search" type="search" maxlength="160" aria-label="Cerca chat" placeholder="Cerca chat"></div><div id="authorized-chats" aria-live="polite"></div><button id="lock" class="secondary">Blocca accesso</button><small id="online-version" aria-label="Versione Oaclis"></small>'));
- if(x.desktop_shot&&authorizedChats.length&&window.RTCPeerConnection){
-  const button=document.createElement('button');button.type='button';button.className='secondary desktop-shot-button';button.innerHTML=OaclisIcon('monitor');
-  button.title='Schermata del master';button.setAttribute('aria-label',button.title);
-  button.onclick=()=>run(button,()=>showDesktopShot(authorizedChats[0]));
-  document.getElementById('chat-tools').append(button);
- }
  document.getElementById('new-chat').onclick=newMobileChat;document.getElementById('new-chat').disabled=!authorizedChats.length;
  document.getElementById('chat-search').oninput=()=>renderAuthorizedChats(authorizedChats.filter(chat=>OaclisVoice.normalize(chat.name).includes(OaclisVoice.normalize(document.getElementById('chat-search').value))));
  document.getElementById('online-version').textContent='PWA '+app.dataset.pwaVersion;

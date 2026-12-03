@@ -1,4 +1,4 @@
-// terminal-format.js v1.47.476
+// terminal-format.js v1.50.489
 "use strict";
 const OaclisTerminal = (() => {
   const chatOrder=new Intl.Collator('it',{numeric:true,sensitivity:'base'});
@@ -322,16 +322,5 @@ function consoleScreen(value){
    return pane;
   }
   function remainingDraft(value,sent){return sent&&value.startsWith(sent)?value.slice(sent.length).trimStart():value;}
-  async function gatherIce(peer, description){
-   await peer.setLocalDescription(description);
-   if(peer.iceGatheringState==='complete')return peer.localDescription.sdp;
-   await new Promise(resolve=>{
-    const timer=setTimeout(done,1500);
-    function done(){clearTimeout(timer);peer.removeEventListener('icegatheringstatechange',changed);resolve();}
-    function changed(){if(peer.iceGatheringState==='complete')done();}
-    peer.addEventListener('icegatheringstatechange',changed);
-   });
-   return peer.localDescription.sdp;
-  }
-  return {gatherIce,remainingDraft,sortChats,render,renderConsole,parse,consoleScreen,imageData,attachImages,attachSendMenu,chatIcon,createConsole,createPane,projectFiles};
+  return {remainingDraft,sortChats,render,renderConsole,parse,consoleScreen,imageData,attachImages,attachSendMenu,chatIcon,createConsole,createPane,projectFiles};
 })();
