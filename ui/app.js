@@ -1,4 +1,4 @@
-// app.js v4.167.3253
+// app.js v4.168.3272
 "use strict";
 OaclisSettings.translate(document.body);
 let consoleWindow=null;
@@ -329,11 +329,30 @@ $('#jobs-monitor').onclick=()=>OaclisJobs.open($('#jobs-monitor'));
 $("#edit-device").onclick = () => editDevice(data.devices.find(d => d.id === sourceId), $("#edit-device"));
 const lastConnection = {};
 let statusRevisions = {};
+async function answerDesktopShot({id,sdp}){
+  const peer=new RTCPeerConnection();
+  const timeout=setTimeout(()=>peer.close(),18000);
+  peer.ondatachannel=event=>{
+    const channel=event.channel;
+    channel.onclose=()=>{clearTimeout(timeout);peer.close();};
+    channel.onopen=async()=>{
+      try{
+        const {image}=await api('desktop-shot',{id});
+        if(channel.readyState==='open')channel.send(image);
+      }catch{peer.close();}
+    };
+  };
+  try{
+    await peer.setRemoteDescription({type:'offer',sdp});
+    await api('desktop-shot',{id,sdp:await OaclisTerminal.gatherIce(peer,await peer.createAnswer())});
+  }catch(error){clearTimeout(timeout);peer.close();notice(error.message);}
+}
 async function poll() {
   const saved = saveLinks;
   await saved;
   if (saved !== saveLinks) return;
   const next = await api("status", {revisions:statusRevisions});
+  if(next.desktop_shot)answerDesktopShot(next.desktop_shot);
   statusRevisions = {...next.revisions,shared:statusRevisions.shared};
   for (const device of data.devices) {
     const state = next.connections[device.id];

@@ -1,4 +1,4 @@
-// app.js v2.133.1415
+// app.js v2.134.1445
 'use strict';
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{});
 const app=document.getElementById('app');
@@ -304,11 +304,41 @@ async function openConsole(chat,adjacent=false){
  const resume=()=>{if(closed)return;clearTimeout(pollTimer);if(document.hidden)reading?.abort();else{keepConsoleAwake();poll();}};document.addEventListener('visibilitychange',resume);
  const pane=add(chat);activate(pane);keepConsoleAwake();const ready=await send(pane,'open');schedulePoll(ready?200:1000);
 }
+async function showDesktopShot(base){
+ const peer=new RTCPeerConnection(),channel=peer.createDataChannel('oaclis-desktop-shot');
+ let timeout,receive;
+ try{
+  const sdp=await OaclisTerminal.gatherIce(peer,await peer.createOffer());
+  const request=await api('console',{chat_id:base.id,operation:'desktop-shot',text:sdp});
+  const result=await consoleResult(base.id,request.request_id);
+  if(!result.desktop_answer)throw Error(result.error||'Apri Oaclis sul master e riprova.');
+  receive=new Promise((resolve,reject)=>{
+   timeout=setTimeout(()=>reject(Error('Collegamento diretto non disponibile.')),7000);
+   channel.onmessage=event=>resolve(event.data);
+   channel.onclose=()=>reject(Error('Cattura del master non disponibile.'));
+  });
+  // Install the receiver before the answer can open the data channel.
+  const [imageData]=await Promise.all([receive,peer.setRemoteDescription({type:'answer',sdp:result.desktop_answer})]);
+  if(typeof imageData!=='string'||imageData.length>262144||!imageData.startsWith('data:image/jpeg;base64,'))throw Error('Schermata non valida.');
+  const dialog=document.createElement('dialog');dialog.className='voice-dialog desktop-shot';dialog.setAttribute('aria-label','Schermata del master');
+  const close=document.createElement('button');close.type='button';close.className='voice-close secondary';close.setAttribute('aria-label','Chiudi');close.innerHTML=OaclisIcon('close');close.onclick=()=>dialog.close();
+  const image=document.createElement('img');image.alt='Schermata del master';image.src=imageData;
+  dialog.append(close,image);app.append(dialog);dialog.showModal();
+  const expiry=setTimeout(()=>dialog.close(),30000);
+  dialog.addEventListener('close',()=>{clearTimeout(expiry);image.removeAttribute('src');dialog.remove();},{once:true});
+ }finally{clearTimeout(timeout);peer.close();}
+}
 async function protectedView(){
  const x=await api('protected');
  pushKey=x.push_key;pushRegistered=pushRegistered&&x.push_enabled===true;
  authorizedChats=x.chats||[];
  show(OaclisSettings.html('<header class="online-brand" aria-label="Oaclis"><img src="/icon-192.png" alt="" width="32" height="32"><span>aclis</span></header><div id="chat-tools"><button id="new-chat" class="secondary" type="button" aria-label="Nuova chat" title="Nuova chat">'+OaclisIcon('plus')+'</button><input id="chat-search" type="search" maxlength="160" aria-label="Cerca chat" placeholder="Cerca chat"></div><div id="authorized-chats" aria-live="polite"></div><button id="lock" class="secondary">Blocca accesso</button><small id="online-version" aria-label="Versione Oaclis"></small>'));
+ if(x.desktop_shot&&authorizedChats.length&&window.RTCPeerConnection){
+  const button=document.createElement('button');button.type='button';button.className='secondary desktop-shot-button';button.innerHTML=OaclisIcon('monitor');
+  button.title='Schermata del master';button.setAttribute('aria-label',button.title);
+  button.onclick=()=>run(button,()=>showDesktopShot(authorizedChats[0]));
+  document.getElementById('chat-tools').append(button);
+ }
  document.getElementById('new-chat').onclick=newMobileChat;document.getElementById('new-chat').disabled=!authorizedChats.length;
  document.getElementById('chat-search').oninput=()=>renderAuthorizedChats(authorizedChats.filter(chat=>OaclisVoice.normalize(chat.name).includes(OaclisVoice.normalize(document.getElementById('chat-search').value))));
  document.getElementById('online-version').textContent='PWA '+app.dataset.pwaVersion;

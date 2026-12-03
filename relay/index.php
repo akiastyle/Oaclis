@@ -1,5 +1,5 @@
 <?php
-// index.php v1.9.870
+// index.php v1.9.886
 declare(strict_types=1);
 const ORIGIN = 'https://oaclis.krprojects.it';
 const PRIVATE_DIR = __DIR__ . '/../../.ac6d0ce49a137e5490ba0324';
@@ -260,7 +260,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 break;
             }
             $operation=$input['operation']??''; $text=$input['text']??''; $key=$input['key']??'';
-            if (!in_array($operation,['open','read','stop','input','create','engines','models','project','alert','alert-push'],true) || !is_string($text) || mb_strlen($text)>8000 || str_contains($text,"\0") || !in_array($key,['','Enter','Escape','Tab','Up','Down','Left','Right','BSpace','C-c','C-t','1','2','3','S-Left'],true)) throw new RuntimeException();
+            if (!in_array($operation,['open','read','stop','input','create','engines','models','project','alert','alert-push','desktop-shot'],true) || !is_string($text) || mb_strlen($text)>8000 || str_contains($text,"\0") || !in_array($key,['','Enter','Escape','Tab','Up','Down','Left','Right','BSpace','C-c','C-t','1','2','3','S-Left'],true)) throw new RuntimeException();
+            if ($operation==='desktop-shot'&&($state['desktop_shot_device']??null)!==$deviceId) respond([],403);
             $signed=$input['signed']??null;
             if (!is_array($signed) || !is_string($signed['payload']??null) || strlen($signed['payload'])>786432 || !is_string($signed['signature']??null) || !preg_match('/^[a-f0-9]{128}$/D',$signed['signature'])) respond([],403);
             $packet=json_decode($signed['payload'],true,16,JSON_THROW_ON_ERROR);
@@ -278,13 +279,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $previous=$record['console']??[];
             // Only observations can be superseded; pending inputs remain exclusive.
-            if (($previous['until']??0)>time() && !isset($previous['result']) && !(in_array($operation,['input','create','engines','models','project','alert','alert-push'],true) && ($previous['operation']??'')==='read')) respond(['error'=>'Attendi il completamento della richiesta.'],409);
+            if (($previous['until']??0)>time() && !isset($previous['result']) && !(in_array($operation,['input','create','engines','models','project','alert','alert-push','desktop-shot'],true) && ($previous['operation']??'')==='read')) respond(['error'=>'Attendi il completamento della richiesta.'],409);
             $id=$packet['id'];
             $state['devices'][$deviceId]['console']=['id'=>$id,'chat_id'=>$chat,'operation'=>$operation,'until'=>min(time()+20,$session['auth']['until']),'signed'=>$signed];
             $result=['request_id'=>$id];
             break;
         case 'console-exchange':
             if (!$isAdmin) respond([],403);
+            $shotDevice=$input['desktop_shot_device']??null;
+            $state['desktop_shot_device']=is_string($shotDevice)&&preg_match('/^[a-f0-9]{64}$/D',$shotDevice)?$shotDevice:null;
             $security=$input['security']??null;
             if (!is_array($security) || !is_string($security['epoch']??null) || !preg_match('/^[a-f0-9]{64}$/D',$security['epoch']) || !is_int($security['time']??null)) throw new RuntimeException();
             $state['console_security']=['epoch'=>$security['epoch'],'time'=>$security['time'],'received_at'=>time()];
@@ -309,6 +312,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $target=$answer['device']??''; $job=$state['devices'][$target]['console']??[];
                 if (($job['id']??'')!==($answer['id']??null) || ($job['until']??0)<time() || ($state['devices'][$target]['status']??'')!=='approved' || !in_array($job['chat_id'],array_column($state['devices'][$target]['chats']??[],'id'),true)) continue;
                 unset($state['devices'][$target]['console']['signed']);
+                if (($job['operation']??'')==='desktop-shot') {
+                    $sdp=$answer['desktop_answer']??null;
+                    $state['devices'][$target]['console']['result']=($state['desktop_shot_device']??null)===$target&&
+                        is_string($sdp)&&strlen($sdp)<=16000&&str_starts_with($sdp,'v=0')?
+                        ['desktop_answer'=>$sdp]:['error'=>'Schermata non disponibile.'];
+                    continue;
+                }
                 if (($job['operation']??'')==='create' && is_array($answer['new_chat']??null)) {
                     $chat=$answer['new_chat'];
                     if (!is_string($chat['id']??null)||!preg_match('/^[a-f0-9-]{36}$/D',$chat['id'])||!is_string($chat['name']??null)||mb_strlen($chat['name'])>160||!is_string($chat['icon']??null)||!preg_match('/^[a-z]*$/D',$chat['icon'])) throw new RuntimeException('Invalid new chat');
@@ -363,7 +373,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $chats=$record['chats']??[];
             foreach ($chats as &$chat) $chat['active']=($state['console_security']['received_at']??0)>=time()-30&&in_array($chat['id'],$state['active_chats']??[],true);
             unset($chat);
-            $result=['message'=>'Accesso autorizzato','name'=>$record['name'],'time'=>gmdate('c'),'chats'=>$chats,'jobs'=>$jobs,'push_key'=>$pushKeys['publicKey']??null,'push_enabled'=>isset($record['push'])];
+            $result=['message'=>'Accesso autorizzato','name'=>$record['name'],'time'=>gmdate('c'),'chats'=>$chats,'jobs'=>$jobs,'push_key'=>$pushKeys['publicKey']??null,'push_enabled'=>isset($record['push']),'desktop_shot'=>($state['desktop_shot_device']??null)===$deviceId];
             break;
         case 'push-enable':
             if (!$authenticated || !$pushKeys) respond([],403);

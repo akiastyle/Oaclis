@@ -1,4 +1,4 @@
-// mobile.rs v1.24.648
+// mobile.rs v1.24.662
 //! Explicit mobile invitations. Relay credentials never enter browser responses or logs.
 use crate::invalid;
 use qrcode::{QrCode, render::svg};
@@ -173,11 +173,15 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
             let mut sent_jobs:Option<Vec<Value>>=None;
             let mut sent_active:Option<Vec<String>>=None;
             let authority = match crate::mobile_auth::at(&console_config) { Ok(authority)=>authority,Err(_)=>return };
+            let shot_device=std::fs::read_to_string(console_config.join("desktop-shot-device")).ok()
+                .map(|value|value.trim().to_owned())
+                .filter(|value|value.len()==64&&value.bytes().all(|byte|byte.is_ascii_hexdigit()));
             loop {
+                if let Some(answer)=crate::remote_desktop::take_answer(){results.push(answer);}
                 let mut active = false;
                 let jobs=authority.visible_jobs();
                 let active_chats=authority.active_chats();
-                let mut packet=json!({"action":"console-exchange","results":results,"security":authority.security()});
+                let mut packet=json!({"action":"console-exchange","results":results,"security":authority.security(),"desktop_shot_device":shot_device});
                 if sent_jobs.as_ref()!=Some(&jobs){packet["jobs"]=json!(jobs);}
                 if sent_active.as_ref()!=Some(&active_chats){packet["active_chats"]=json!(active_chats);}
                 if let Ok(reply) = request(&console_config, packet) {
@@ -196,6 +200,14 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
                         let checked=authority.command(command);
                         if checked.is_err() {crate::state_transport::log("PWA: richiesta rifiutata, autorizzazione non valida".into());}
                         let chat_id=checked.as_ref().ok().and_then(|value|value["chat_id"].as_str()).map(str::to_owned);
+                        if let Ok(value)=&checked {
+                            if value["action"]=="desktop-shot" {
+                                if shot_device.as_deref()!=Some(device)||!crate::remote_desktop::offer(device,id,value["text"].as_str().unwrap_or("")) {
+                                    results.push(json!({"device":device,"id":id,"error":true}));
+                                }
+                                continue;
+                            }
+                        }
                         let result=checked.and_then(|value|{
                             if matches!(value["action"].as_str(),Some("input"|"stop"|"open"|"create")) { console_registry.flow(device,"flow_in",value["chat_id"].as_str().unwrap()); }
                             let result=crate::terminal::request(None,&value).and_then(|result| {
