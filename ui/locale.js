@@ -1,4 +1,4 @@
-// locale.js v1.3.636
+// locale.js v1.3.642
 'use strict';
 window.OaclisSettings=(()=>{
  // Set language to 'it' or 'en' to pin it; 'auto' follows browser preferences.
@@ -179,6 +179,12 @@ window.OaclisSettings=(()=>{
   "Chiudi dispositivo": "Close device",
   "Chiudi modifica chat": "Close chat editor",
   "Chiudi": "Close",
+  "Anteprima della pagina": "Page preview",
+  "Ricarica screenshot": "Refresh screenshot",
+  "Ingrandisci immagine": "Zoom image",
+  "Preparazione dello screenshot…": "Preparing screenshot…",
+  "Screenshot non disponibile.": "Screenshot unavailable.",
+  "Chat non disponibile.": "Chat unavailable.",
   "Salva": "Save",
   "Elimina": "Delete",
   "Annulla": "Cancel",

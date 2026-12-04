@@ -1,4 +1,4 @@
-// app.js v2.136.1495
+// app.js v2.136.1549
 'use strict';
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{});
 const app=document.getElementById('app');
@@ -202,7 +202,11 @@ async function openConsole(chat,adjacent=false){
    if(!localPagePreview||!link?.href.startsWith('http://localhost/'))return;
    event.preventDefault();
    if(inputBusy||!pane.ready)return;
-   runInput(()=>send(pane,'desktop-shot',{text:link.href})).catch(error=>message(error.message,true));
+   showPagePreview(()=>{
+    if(closed||pane.closed)throw Error(OaclisSettings.text('Chat non disponibile.'));
+    if(inputBusy)throw Error(OaclisSettings.text('Attendi il completamento della richiesta.'));
+    return runInput(()=>send(pane,'desktop-shot',{text:link.href}));
+   });
   });
   pane.console.follow=saved?.follow??true;pane.console.image=imageDrafts.get(selected.id)||null;
   element.addEventListener('click',event=>{if(!event.target.closest('button'))activate(pane);});element.addEventListener('focusin',event=>{if(!event.target.closest('button'))activate(pane);});
@@ -217,10 +221,7 @@ async function openConsole(chat,adjacent=false){
   if(request.operation==='project')return result;
   if(request.operation==='create')return result.new_chat;
   if(request.operation==='engines'||request.operation==='models')return result;
-  if(request.operation==='desktop-shot'){
-   if(!request.pane.closed)showPagePreview(result.desktop_image);
-   return true;
-  }
+  if(request.operation==='desktop-shot')return result.desktop_image;
   const pane=request.pane;if(pane.closed)return true;
   if(request.operation==='stop'||result.stopped===true){
    pane.console.reset();pane.saved=null;
@@ -265,7 +266,7 @@ async function openConsole(chat,adjacent=false){
     try{await api('protected');}catch(authError){if(authError.status===403){voice.stop();show('');location.replace('/auth');return false;}}
    }
    if(error.status===409)pending=null;
-   if(!closed&&!pane.closed){pane.jobsStatus.stale();pane.reconnecting=true;pane.name.textContent=pane.chat.name+OaclisSettings.text(operation==='input'?' · Invio non confermato':' · '+error.message);}console.error(error);throw error;}
+   if(operation!=='desktop-shot'&&!closed&&!pane.closed){pane.jobsStatus.stale();pane.reconnecting=true;pane.name.textContent=pane.chat.name+OaclisSettings.text(operation==='input'?' · Invio non confermato':' · '+error.message);}console.error(error);throw error;}
    finally{if(reading===controller)reading=null;}
   });queue=task.catch(()=>false);return task;
  }
@@ -316,14 +317,39 @@ async function openConsole(chat,adjacent=false){
  const resume=()=>{if(closed)return;clearTimeout(pollTimer);if(document.hidden)reading?.abort();else{keepConsoleAwake();poll();}};document.addEventListener('visibilitychange',resume);
  const pane=add(chat);activate(pane);keepConsoleAwake();const ready=await send(pane,'open');schedulePoll(ready?200:1000);
 }
-function showPagePreview(imageData){
- if(typeof imageData!=='string'||imageData.length>524312||!imageData.startsWith('data:image/jpeg;base64,'))throw Error('Schermata non valida.');
- const dialog=document.createElement('dialog');dialog.className='voice-dialog desktop-shot';dialog.setAttribute('aria-label','Anteprima della pagina');
- const close=document.createElement('button');close.type='button';close.className='voice-close secondary';close.setAttribute('aria-label','Chiudi');close.innerHTML=OaclisIcon('close');close.onclick=()=>dialog.close();
- const image=document.createElement('img');image.alt='Anteprima della pagina';image.src=imageData;
- dialog.append(close,image);app.append(dialog);dialog.showModal();
- const expiry=setTimeout(()=>dialog.close(),30000);
- dialog.addEventListener('close',()=>{clearTimeout(expiry);image.removeAttribute('src');dialog.remove();},{once:true});
+function showPagePreview(capture){
+ const t=OaclisSettings.text;
+ const dialog=document.createElement('dialog');dialog.className='voice-dialog desktop-shot';dialog.setAttribute('aria-label',t('Anteprima della pagina'));
+ dialog.innerHTML=OaclisSettings.html('<div class="desktop-shot-view"><p role="status"></p><img hidden></div><div class="desktop-shot-actions">'+
+  '<button type="button" aria-label="Chiudi" title="Chiudi" autofocus>'+OaclisIcon('close')+'</button>'+
+  '<button type="button" aria-label="Ricarica screenshot" title="Ricarica screenshot">'+OaclisIcon('refresh')+'</button>'+
+  '<button type="button" aria-label="Ingrandisci immagine" title="Ingrandisci immagine" aria-pressed="false">'+OaclisIcon('plus')+'</button></div>');
+ const viewport=dialog.firstElementChild,status=viewport.firstElementChild,image=viewport.lastElementChild;
+ image.alt=t('Anteprima della pagina');
+ const [close,reload,zoom]=dialog.querySelectorAll('button');
+ close.onclick=()=>dialog.close();
+ zoom.onclick=()=>{
+  zoom.setAttribute('aria-pressed',String(viewport.classList.toggle('zoomed')));
+  viewport.scrollTo(0,0);
+ };
+ reload.onclick=async()=>{
+  reload.disabled=zoom.disabled=true;
+  image.hidden=true;image.removeAttribute('src');
+  viewport.classList.remove('zoomed');viewport.scrollTo(0,0);zoom.setAttribute('aria-pressed','false');
+  status.hidden=false;status.textContent=t('Preparazione dello screenshot…');
+  try{
+   const data=await capture();
+   if(!dialog.open||!dialog.isConnected)return;
+   if(typeof data!=='string'||data.length>524312||!data.startsWith('data:image/jpeg;base64,'))throw Error(t('Screenshot non disponibile.'));
+   image.src=data;
+   await image.decode().catch(()=>{throw Error(t('Screenshot non disponibile.'));});
+   if(!dialog.open||!dialog.isConnected)return;
+   status.textContent='';status.hidden=true;image.hidden=false;zoom.disabled=false;
+  }catch(error){image.removeAttribute('src');status.textContent=error.message;}
+  finally{reload.disabled=false;}
+ };
+ dialog.addEventListener('close',()=>{image.removeAttribute('src');dialog.remove();},{once:true});
+ app.append(dialog);dialog.showModal();reload.onclick();
 }
 async function protectedView(){
  const x=await api('protected');
