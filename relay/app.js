@@ -1,4 +1,4 @@
-// app.js v2.136.1549
+// app.js v2.136.1554
 'use strict';
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{});
 const app=document.getElementById('app');
@@ -162,6 +162,11 @@ async function openConsole(chat,adjacent=false){
  clearTimeout(timer);
  show('');
  const view=OaclisTerminal.createConsole();app.append(view);
+ // Release the button before the shared toolbar can focus the input.
+ view.addEventListener('click',event=>{
+  const button=event.target.closest('.terminal-keys button,.terminal-input button,.console-header-actions button');
+  if(button===document.activeElement)button.blur();
+ },true);
  view.querySelector('.console-panes').id='console-panes';view.querySelector('form').id='console-input';view.querySelector('.console-send').id='console-send';view.querySelector('.terminal-keys').id='console-keys';
  const dialog=document.createElement('dialog');dialog.id='console-picker';dialog.className='voice-dialog';dialog.setAttribute('aria-label',OaclisSettings.text('Affianca chat'));app.append(dialog);
  const panes=[],container=document.getElementById('console-panes'),form=document.getElementById('console-input'),text=form.querySelector('textarea'),keys=document.getElementById('console-keys'),picker=document.getElementById('console-picker');

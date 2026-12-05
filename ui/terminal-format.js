@@ -1,4 +1,4 @@
-// terminal-format.js v1.50.489
+// terminal-format.js v1.50.492
 "use strict";
 const OaclisTerminal = (() => {
   const chatOrder=new Intl.Collator('it',{numeric:true,sensitivity:'base'});
@@ -105,7 +105,8 @@ function consoleScreen(value){
   let end=prompt+1;
   while(end<lines.length&&!lines[end].trim())end++;
   while(end<lines.length&&lines[end].trim())end++;
-  lines.splice(prompt,end-prompt);
+  const start=/^\s*─{12,}\s*$/.test(lines[prompt-1]??'')?prompt-1:prompt;
+  lines.splice(start,end-start);
  }
  for(let i=0;i<Math.min(12,lines.length);i++){
   if(!/^\s*[╭┌].*[╮┐]\s*$/.test(lines[i])||!/^\s*[│┃]\s*>_ OpenAI Codex\b/.test(lines[i+1]||''))continue;
