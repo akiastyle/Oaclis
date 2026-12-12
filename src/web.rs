@@ -1,4 +1,4 @@
-// web.rs v2.29.1959
+// web.rs v2.29.1969
 //! Browser UI adapter. Transfer decisions remain in the existing core modules.
 use crate::{
     devices::{self, Device},
@@ -272,7 +272,7 @@ pub fn serve(home: PathBuf) -> io::Result<()> {
         let _configuration_edit = if request.method() == &Method::Post && matches!(url.as_str(), "/api/device" | "/api/device/delete" | "/api/rule") {
             Some(configuration_edits.lock().unwrap())
         } else { None };
-        if !matches!(url.as_str(),"/api/state"|"/api/status"|"/api/log"|"/api/links"|"/api/peers"|"/api/mobile/qr"|"/api/mobile/pending"|"/api/jobs/status"|"/api/jobs/list"|"/api/skills/list"|"/api/gaze/monitors"|"/api/gaze/pupils"|"/api/gaze/calibrate"|"/api/terminal") {
+        if !matches!(url.as_str(),"/api/state"|"/api/status"|"/api/log"|"/api/links"|"/api/peers"|"/api/mobile/qr"|"/api/mobile/pending"|"/api/jobs/status"|"/api/jobs/list"|"/api/skills/list"|"/api/gaze/monitors"|"/api/gaze/pupils"|"/api/gaze/calibrate"|"/api/terminal"|"/api/chat-dialog") {
             let action=match url.as_str(){"/api/device/control"=>"Controllo dispositivo","/api/links/play"=>"Richiesta sincronizzazione","/api/appearance"=>"Salvataggio impostazioni chat","/api/positions"|"/api/link-position"=>"Salvataggio posizione",_=>"Operazione dall'interfaccia"};
             crate::state_transport::log(action.into());
         }
@@ -343,6 +343,14 @@ pub fn serve(home: PathBuf) -> io::Result<()> {
                     value["action"]=json!("create");
                     if value["chat_id"].is_null(){value["chat_id"]=json!("new-chat");}
                     crate::terminal::request(device.as_ref(),&value)
+                }
+                (&Method::Post, "/api/chat-dialog") => {
+                    let host=request.headers().iter().find(|h|h.field.equiv("Host")).map(|h|h.value.as_str());
+                    let origin=request.headers().iter().find(|h|h.field.equiv("Origin")).map(|h|h.value.as_str());
+                    if role!="master" || host.is_none_or(|host|origin!=Some(format!("http://{host}").as_str())) {
+                        return Err(invalid("Dialogo disponibile solo nel master desktop"));
+                    }
+                    crate::chat_dialog::request(&body(&mut request)?)
                 }
                 (&Method::Post, "/api/terminal") => {
                     let v = body(&mut request)?;

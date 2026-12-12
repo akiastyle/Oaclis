@@ -1,4 +1,4 @@
-// assistant_stream.rs v1.15.360
+// assistant_stream.rs v1.15.372
 //! Bounded, on-demand observation of already loaded Codex threads; never starts a turn.
 use serde_json::{Value,json};
 use std::{collections::{BTreeMap,VecDeque},io,os::unix::net::UnixStream,path::Path,sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,Ordering}},thread,time::{Duration,Instant}};
@@ -50,7 +50,8 @@ impl Feed {
         let eligible=item["type"]=="agentMessage";
         match value["method"].as_str() {
             Some("turn/started")=>{self.active=true;},
-            Some("turn/completed")=>{self.active=false;self.work.clear();self.waiting=false;crate::jobs::turn_alert(chat,"complete");},
+            Some("turn/completed")=>{self.active=false;self.work.clear();self.waiting=false;crate::jobs::turn_alert(chat,"complete");
+                self.push("dialog-turn","dialog-turn","");self.events.back_mut().unwrap()["status"]=params["turn"]["status"].clone();},
             Some("thread/status/changed")=>{self.active=params["status"]["type"]=="active";self.waiting=params["status"]["activeFlags"].as_array().is_some_and(|flags|flags.iter().any(|flag|flag=="waitingOnApproval"||flag=="waitingOnUserInput"));if params["status"]["type"]!="active" {self.work.clear();}},
             Some("item/started"|"item/completed") if item["type"]!="agentMessage"=>{
                 if let Some(id)=item["id"].as_str() {
@@ -96,13 +97,13 @@ impl Feed {
     fn snapshot(&self,after:Option<u64>)->Value {
         let activity=self.work.values().next().cloned();
         let reset=after.is_some_and(|after|after>self.sequence || self.events.front().is_some_and(|v|after.saturating_add(1)<v["seq"].as_u64().unwrap_or(0)));
-        if after.is_none() || reset {return json!({"ready":self.ready,"cursor":self.sequence,"reset":reset,"events":[],"activity":activity,"waiting":self.waiting});}
+        if after.is_none() || reset {return json!({"ready":self.ready,"active":self.active,"cursor":self.sequence,"reset":reset,"events":[],"activity":activity,"waiting":self.waiting});}
         let mut events=Vec::new();let mut bytes=0;let mut cursor=after.unwrap();
         for event in self.events.iter().filter(|v|v["seq"].as_u64().unwrap_or(0)>after.unwrap()) {
             let size=serde_json::to_vec(event).unwrap().len();if bytes+size>5000 {break;}
             bytes+=size;cursor=event["seq"].as_u64().unwrap();events.push(event);
         }
-        json!({"ready":self.ready,"cursor":cursor,"events":events,"activity":activity,"waiting":self.waiting})
+        json!({"ready":self.ready,"active":self.active,"cursor":cursor,"events":events,"activity":activity,"waiting":self.waiting})
     }
 }
 fn send(socket:&mut WebSocket<UnixStream>,value:Value)->io::Result<()> {
@@ -232,8 +233,11 @@ mod tests {
         feed.event(chat,&json!({"method":"thread/status/changed","params":{"threadId":chat,"status":{"type":"active","activeFlags":[]}}}));
         assert_eq!(feed.snapshot(None)["waiting"],false);
         assert_eq!(feed.snapshot(None)["activity"],"Running");
-        feed.event(chat,&json!({"method":"turn/completed","params":{"threadId":chat}}));
+        let before_completion=feed.sequence;
+        feed.event(chat,&json!({"method":"turn/completed","params":{"threadId":chat,"turn":{"status":"completed"}}}));
         assert!(feed.snapshot(None)["activity"].is_null());
+        assert_eq!(feed.snapshot(Some(before_completion))["active"],false);
+        assert_eq!(feed.snapshot(Some(before_completion))["events"][0]["status"],"completed");
     }
     #[test]
     fn rename_uses_running_codex_without_starting_a_process() {

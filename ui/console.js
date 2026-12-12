@@ -1,4 +1,4 @@
-// console.js v3.144.2575
+// console.js v3.145.2621
 "use strict";
 // Shared controller state and API helpers are defined in app.js.
 const detachedConsoles=new Map(),returnedConsoleWindows=new WeakSet(),consoleWindowStops=new WeakMap();
@@ -9,6 +9,44 @@ consoleChannel?.addEventListener('message',event=>{
   else if(event.data?.kind==='oaclis-console-stopped')closeStoppedChatWindows(event.data);
 });
 window.addEventListener('message',event=>{if(event.origin===location.origin&&event.data?.kind==='oaclis-console-stopped')closeStoppedChatWindows(event.data);});
+
+function openChatDialog(chatId){
+  const dialog=document.createElement('dialog');
+  dialog.className='voice-dialog';
+  dialog.setAttribute('aria-label','Dialoga con ChatGPT');
+  dialog.innerHTML='<form class="chat-dialog-form"><h2>Dialoga con ChatGPT</h2>'+
+    '<label>Link della conversazione<input name="url" type="url" required maxlength="200" placeholder="https://chatgpt.com/c/…"></label>'+
+    '<label>Primo messaggio<textarea name="text" required maxlength="8000" rows="3"></textarea></label>'+
+    '<p role="status"></p><div><button name="start" type="submit" disabled>Avvia</button> <button name="close" type="button">Ferma e chiudi</button></div></form>';
+  const form=dialog.querySelector('form'),status=dialog.querySelector('[role=status]');
+  const command=(action,body={})=>api('chat-dialog',{chat_id:chatId,action,...body});
+  let timer;
+  const paint=result=>{
+    if(!dialog.open)return;
+    clearTimeout(timer);
+    status.textContent=result.message||'';
+    form.elements.start.disabled=result.stage!=='ready';
+    if(['opening','ready','running'].includes(result.stage)) {
+      timer=setTimeout(()=>command('status').then(paint).catch(fail),1000);
+    }
+  };
+  const fail=error=>paint({stage:'error',message:error.message});
+  form.onsubmit=event=>{
+    event.preventDefault();
+    clearTimeout(timer);
+    form.elements.start.disabled=true;
+    command('start',{url:form.elements.url.value,text:form.elements.text.value}).then(paint).catch(fail);
+  };
+  form.elements.close.onclick=()=>dialog.close();
+  dialog.addEventListener('close',()=>{
+    clearTimeout(timer);
+    command('stop').catch(()=>{});
+    dialog.remove();
+  },{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+  command('open').then(paint).catch(fail);
+}
 
 function openProjectFilesWindow(entry){
   document.documentElement.dataset.projectWindow='true';document.title=OaclisSettings.text('File del progetto')+' · '+entry.name;
@@ -220,6 +258,14 @@ async function openChatTerminal(connection, anchor, deviceId, embedded=false) {
       trackConsoleWindow(child,connection,anchor,deviceId,panel.consoleDraft());child.focus();closeChatTerminal(panel);
     }};
   const pane=OaclisTerminal.createPane({id:connection.entry.id,name:chatLabel(connection.entry)+' · '+deviceName(deviceId),icon:chatIcon,windowAction,onClose:()=>closeChatTerminal(panel),openProject:()=>showConsoleProject(panel,connection.entry,deviceId)},(action,body)=>action==='stop'?stopConsole():action==='command'?submit(body.text):Object.hasOwn(body,'text')?submit():send({action,...body}));
+  if(deviceId==='master'&&connection.entry.id==='01a0c7f2-3033-7c61-93b9-757ca6aad059'){
+    const button=document.createElement('button');
+    button.type='button';button.className='icon-button';
+    button.title='Dialoga con ChatGPT';button.setAttribute('aria-label',button.title);
+    button.innerHTML=OaclisIcon('chat');
+    button.onclick=()=>openChatDialog(connection.entry.id);
+    pane.querySelector('.console-header-actions').prepend(button);
+  }
   const chat=pane.console;panel.activeConsole=chat;panel.querySelector('.console-panes').append(pane);
   document.body.append(panel);
   panel.showPopover();

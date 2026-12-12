@@ -1,4 +1,4 @@
-// lib.rs v1.3.106
+// lib.rs v1.3.107
 pub mod state_store;
 mod chat_deletion;
 mod state_migration;
@@ -34,6 +34,7 @@ mod ssh;
 pub mod sync;
 pub mod transfer;
 pub mod terminal;
+mod chat_dialog;
 pub mod web;
 
 mod staging;
