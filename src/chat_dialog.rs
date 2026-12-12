@@ -1,4 +1,4 @@
-// chat_dialog.rs v1.0.0
+// chat_dialog.rs v1.1.15
 use serde_json::{Value,json};
 use std::{io::{self,BufRead,Write},process::{ChildStdin,Command,Stdio},sync::Mutex};
 
@@ -13,12 +13,19 @@ pub(crate) fn request(value: &Value) -> io::Result<Value> {
         Some("open") if run.0.is_none() => {
             let home=std::env::var_os("HOME").ok_or_else(||invalid("HOME non disponibile"))?;
             let script=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/chat-dialog.cjs");
-            let mut command=Command::new("node");
-            command.arg(script).arg(CHAT).env("HOME",home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-            if std::env::var_os("DISPLAY").is_none() && std::path::Path::new("/tmp/.X11-unix/X0").exists() { command.env("DISPLAY",":0"); }
+            let core=std::path::Path::new(&home).join("_path/google-images-local/node_modules/playwright-core/lib/coreBundle.js");
+            let windows_path = |path: &std::path::Path| -> io::Result<String> {
+                let output=Command::new("wslpath").arg("-w").arg(path).output()?;
+                if !output.status.success() { return Err(invalid("Percorso Windows non disponibile")); }
+                Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            };
+            let mut command=Command::new("/mnt/c/Program Files/nodejs/node.exe");
+            command.arg(windows_path(&script)?).arg(CHAT).arg(windows_path(&core)?)
+                .env_remove("PLAYWRIGHT_MCP_EXTENSION_TOKEN")
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
             let mut child=command.spawn()?;
             run.0=child.stdin.take();
-            run.1=Some(json!({"stage":"opening","message":"Apertura di Chrome…"}));
+            run.1=Some(json!({"stage":"opening","message":"Attendo la conferma nell’estensione Playwright di Chrome…"}));
             let out=child.stdout.take().unwrap();
             std::thread::spawn(move || {
                 for line in io::BufReader::new(out).lines().map_while(Result::ok) {

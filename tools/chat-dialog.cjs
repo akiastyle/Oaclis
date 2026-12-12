@@ -1,11 +1,7 @@
-// chat-dialog.cjs v1.0.8
+// chat-dialog.cjs v1.2.80
 'use strict';
-const fs = require('node:fs');
-const path = require('node:path');
 const readline = require('node:readline');
-const home = require('node:os').homedir();
-const chatId = process.argv[2];
-const profile = path.join(home, '.local/share/oaclis/chat-dialog/browser');
+const [, , chatId, playwrightCore] = process.argv;
 const stop = new AbortController();
 const pause = delay => require('node:timers/promises').setTimeout(delay, undefined, {signal:stop.signal});
 const status = (stage, message) => console.log(JSON.stringify({stage,message}));
@@ -90,35 +86,42 @@ async function replyFromBrowser(page, text, url) {
 }
 
 async function main() {
- const {chromium}=require(process.env.OACLIS_PLAYWRIGHT_MODULE ||
-  path.join(home,'_path/google-images-local/node_modules/playwright'));
- fs.mkdirSync(profile,{recursive:true,mode:0o700});
- const chromeConfig=path.join(home,'.config/oaclis/screenshot-chrome');
- const executablePath=fs.existsSync(chromeConfig)?fs.readFileSync(chromeConfig,'utf8').trim():undefined;
- const context=await chromium.launchPersistentContext(profile,{executablePath,headless:false,timeout:15000});
+ const {tools}=require(playwrightCore);
+ delete process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN;
  const commands=readline.createInterface({input:process.stdin});
- commands.on('close',()=>stop.abort());
- stop.signal.addEventListener('abort',()=>{context.close().catch(()=>{});},{once:true});
- const page=context.pages()[0]||await context.newPage();
- const browserClosed=()=>stop.abort();
- try {
-  page.on('close',browserClosed);
-  const firstCommand=new Promise(resolve=>{
-   stop.signal.addEventListener('abort',()=>resolve(null),{once:true});
-   commands.on('line',line=>{
-    const command=JSON.parse(line);
-    if(command.action==='stop') stop.abort();
-    if(command.action==='start') resolve(command);
-   });
+ commands.once('close',()=>stop.abort());
+ const firstCommand=new Promise(resolve=>{
+  stop.signal.addEventListener('abort',()=>resolve(null),{once:true});
+  commands.on('line',line=>{
+   const command=JSON.parse(line);
+   if(command.action==='stop') stop.abort();
+   if(command.action==='start') resolve(command);
   });
-  await page.goto('https://chatgpt.com/',{waitUntil:'domcontentloaded',timeout:20000});
+ });
+ let browser;
+ const disconnected=()=>stop.abort();
+ try {
+  const connecting=tools.createBrowserWithInfo(
+   {extension:true,browser:{browserName:'chromium',launchOptions:{}}},
+   {clientName:'Oaclis · AI SPAAIC'},
+   {browser:'chrome'}
+  );
+  const {browser: connected}=await Promise.race([
+   connecting,
+   pause(120000).then(()=>{throw Error('Conferma Playwright non ricevuta entro due minuti.');})
+  ]);
+  browser=connected;
+  browser.on('disconnected',disconnected);
   stop.signal.throwIfAborted();
-  status('ready','Accedi in Chrome, poi incolla il link della conversazione.');
+  status('ready','Chrome collegato. Incolla il link della scheda ChatGPT che hai autorizzato.');
   const setup=await firstCommand;
   stop.signal.throwIfAborted();
   const url=conversation(setup.url);
-  await page.goto(url,{waitUntil:'domcontentloaded',timeout:20000});
-  await page.locator('#prompt-textarea').waitFor({timeout:20000});
+  const page=browser.contexts().flatMap(context=>context.pages()).find(tab=>{
+   try{return conversation(tab.url())===url;}catch{return false;}
+  });
+  if(!page)throw Error('Il link non corrisponde alla scheda ChatGPT autorizzata.');
+  await page.locator('#prompt-textarea').waitFor({timeout:15000});
   let text=setup.text;
   for(let turn=1;turn<=3;turn++){
    status('running',`Scambio ${turn}/3 · attendo ChatGPT`);
@@ -129,14 +132,19 @@ async function main() {
   }
   status('done','Tre scambi completati. L’ultima replica è in AI SPAAIC.');
  } finally {
-  page.off('close',browserClosed);
   commands.removeAllListeners('close');
   commands.close();
-  await context.close().catch(()=>{});
+  if(browser){
+   browser.off('disconnected',disconnected);
+   await browser.close().catch(()=>{});
+  }
  }
 }
 
-if (require.main===module) main().catch(error=>{
+if (require.main===module) main().then(()=>process.exit(0),error=>{
  const stopped=error.name==='AbortError'||stop.signal.aborted;
- status(stopped?'stopped':'error',stopped?'Dialogo fermato.':error.message.split('\n')[0]);
+ process.stdout.write(JSON.stringify({
+  stage:stopped?'stopped':'error',
+  message:stopped?'Dialogo fermato.':error.message.split('\n')[0]
+ })+'\n',()=>process.exit(0));
 });
