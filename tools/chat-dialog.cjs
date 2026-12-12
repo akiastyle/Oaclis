@@ -1,4 +1,4 @@
-// chat-dialog.cjs v1.0.0
+// chat-dialog.cjs v1.0.8
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -103,9 +103,7 @@ async function main() {
  const browserClosed=()=>stop.abort();
  try {
   page.on('close',browserClosed);
-  await page.goto('https://chatgpt.com/',{waitUntil:'domcontentloaded',timeout:20000});
-  status('ready','Accedi in Chrome, poi incolla il link della conversazione.');
-  const setup=await new Promise(resolve=>{
+  const firstCommand=new Promise(resolve=>{
    stop.signal.addEventListener('abort',()=>resolve(null),{once:true});
    commands.on('line',line=>{
     const command=JSON.parse(line);
@@ -113,6 +111,10 @@ async function main() {
     if(command.action==='start') resolve(command);
    });
   });
+  await page.goto('https://chatgpt.com/',{waitUntil:'domcontentloaded',timeout:20000});
+  stop.signal.throwIfAborted();
+  status('ready','Accedi in Chrome, poi incolla il link della conversazione.');
+  const setup=await firstCommand;
   stop.signal.throwIfAborted();
   const url=conversation(setup.url);
   await page.goto(url,{waitUntil:'domcontentloaded',timeout:20000});

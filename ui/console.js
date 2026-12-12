@@ -1,4 +1,4 @@
-// console.js v3.145.2621
+// console.js v3.145.2630
 "use strict";
 // Shared controller state and API helpers are defined in app.js.
 const detachedConsoles=new Map(),returnedConsoleWindows=new WeakSet(),consoleWindowStops=new WeakMap();
@@ -38,14 +38,15 @@ function openChatDialog(chatId){
     command('start',{url:form.elements.url.value,text:form.elements.text.value}).then(paint).catch(fail);
   };
   form.elements.close.onclick=()=>dialog.close();
-  dialog.addEventListener('close',()=>{
-    clearTimeout(timer);
-    command('stop').catch(()=>{});
-    dialog.remove();
-  },{once:true});
   document.body.append(dialog);
   dialog.showModal();
-  command('open').then(paint).catch(fail);
+  const opened=command('open');
+  dialog.addEventListener('close',()=>{
+    clearTimeout(timer);
+    opened.then(()=>command('stop')).catch(()=>{});
+    dialog.remove();
+  },{once:true});
+  opened.then(paint).catch(fail);
 }
 
 function openProjectFilesWindow(entry){
