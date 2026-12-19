@@ -1,4 +1,4 @@
-// link_flow.rs v1.21.429
+// link_flow.rs v1.21.438
 //! Link lifecycle: compare immutable proofs, persist intent, never transfer from a poll.
 use crate::{devices::Device, environment, invalid, catalog};
 use serde_json::{Value, json};
@@ -106,7 +106,8 @@ fn match_modules(link: &Value, flow: &mut Value, source: Option<&Value>, target:
         let (selected_signature,other_signature)=if winner=="target" {(&b,&a)} else {(&a,&b)};
         let delivered=name!="chat" && (name!="apps" || receipt["installed"]==true) && receipt["source"]==winner
             && selected_signature.as_ref().is_some_and(|signature|signature==&receipt["signature"])
-            && other_signature.as_ref().is_some_and(|signature|signature==&receipt["target_before"] || signature==&receipt["signature"]);
+            && (receipt.get("target_before")==Some(other_signature.as_ref().unwrap_or(&Value::Null))
+                || other_signature.as_ref()==receipt.get("signature"));
         let different=enabled && !empty && a!=b && !delivered;
         if enabled && !available {
             waiting=true;
@@ -304,10 +305,16 @@ mod tests {
         match_modules(&link,&mut flow,Some(&source),Some(&target),"aligned",None);
         assert_eq!(flow["phase"],"aligned");
         assert_eq!(flow["delivered"]["apps"]["installed"],true);
+        let mut unknown_target=flow.clone();
+        for name in ["paths","apps"] {unknown_target["delivered"][name]["target_before"]=Value::Null;}
+        match_modules(&link,&mut unknown_target,Some(&source),Some(&json!({})),"aligned",None);
+        assert_eq!(unknown_target["phase"],"aligned");
         let mut changed=source.clone();changed["sync_data"]["paths"]["items"][0]["sha256"]=json!("files-v2");
         match_modules(&link,&mut flow,Some(&changed),Some(&target),"aligned",None);
         assert_eq!(flow["phase"],"ready");
         assert_eq!(flow["modules"]["paths"]["changed"],true);
+        match_modules(&link,&mut unknown_target,Some(&changed),Some(&json!({})),"aligned",None);
+        assert_eq!(unknown_target["modules"]["paths"]["changed"],true);
         let mut edited=target.clone();edited["sync_data"]["paths"]["items"]=json!([{"path":"/var/www/project","sha256":"remote-edit"}]);
         match_modules(&link,&mut flow,Some(&source),Some(&edited),"aligned",None);
         assert_eq!(flow["modules"]["paths"]["changed"],true);
