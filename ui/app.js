@@ -1,4 +1,4 @@
-// app.js v4.170.3374
+// app.js v4.171.3417
 "use strict";
 OaclisSettings.translate(document.body);
 let consoleWindow=null;
@@ -342,6 +342,48 @@ $("#edit-device").onclick = () => editDevice(data.devices.find(d => d.id === sou
 const lastConnection = {};
 let statusRevisions = {};
 let notifiedOperationErrors = new Map();
+const pendingDeviceUpdates = new Map();
+let lastUpdateNotice = "";
+function notifyDeviceUpdates(force = false) {
+  const active = [], completed = [];
+  for (const device of data.devices) {
+    const runtime = data.device_runtime?.[device.id];
+    const target = runtime?.update_target || pendingDeviceUpdates.get(device.id) ||
+      (runtime?.update?.status === "running" ? data.build?.revision : null);
+    if (!target) continue;
+    if (runtime?.update?.status === "failed") {
+      pendingDeviceUpdates.delete(device.id);
+      continue;
+    }
+    if (runtime?.available !== false && runtime?.build?.revision === target && runtime?.update?.status !== "running") {
+      pendingDeviceUpdates.delete(device.id);
+      completed.push(device.name + " · " + OaclisSettings.text("Aggiornamento completato e verificato"));
+      continue;
+    }
+    pendingDeviceUpdates.set(device.id, target);
+    const phase = !runtime || runtime.available === false
+      ? "In attesa del dispositivo"
+      : runtime.update?.phase || "Verifica installazione";
+    active.push(device.name + " · " + OaclisSettings.text("Aggiornamento Oaclis in corso") + "\n" + OaclisSettings.text(phase));
+  }
+  const toast = $("#notice");
+  const ownsToast = toast.hasAttribute("data-pending") && toast.textContent === lastUpdateNotice;
+  if (completed.length) {
+    lastUpdateNotice = "";
+    notice(completed.join("\n"));
+  } else if (active.length) {
+    const message = active.join("\n\n");
+    if (ownsToast && message === lastUpdateNotice) return;
+    if (force || ownsToast || toast.hidden || getComputedStyle(toast).visibility === "hidden") {
+      notice(message, true);
+      lastUpdateNotice = toast.textContent;
+    }
+  } else if (ownsToast) {
+    toast.hidden = true;
+    toast.removeAttribute("data-pending");
+    lastUpdateNotice = "";
+  }
+}
 function notifyOperationErrors() {
   const current = new Map(), messages = new Set(), linked = new Set();
   const report = (key, title, error) => {
@@ -448,6 +490,7 @@ async function poll() {
   if (Object.hasOwn(next,"transfers")) data.transfers = next.transfers;
   if (Object.hasOwn(next,"preparations")) data.preparations = next.preparations;
   notifyOperationErrors();
+  notifyDeviceUpdates();
   for (const editor of document.querySelectorAll(".chat-editor")) {
     if (editor.scopeEntry) { renderScopeDetails(editor, editor.scopeEntry); editor.updateVisibility?.(); }
   }

@@ -1,4 +1,4 @@
-/* style.css v2.0.1670 */
+/* style.css v2.0.1672 */
 :root {
   color-scheme: light;
   /* Typography */
@@ -1396,4 +1396,4 @@ html[data-console-window] .chat-terminal h2 { cursor: default; padding-right: 0;
 @keyframes mobile-chat-arrival{0%{opacity:0;transform:scale(.8)}20%{opacity:.65;transform:scale(1)}100%{opacity:0;transform:scale(1.25)}}
 @media(prefers-reduced-motion:reduce){.mobile-chat-flows{display:none}}
 
-#notice[data-pending]{animation:none!important;opacity:1;visibility:visible;transform:none}
+#notice[data-pending]{animation:none!important;opacity:1;visibility:visible}

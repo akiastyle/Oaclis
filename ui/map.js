@@ -1,4 +1,4 @@
-// map.js v4.136.3610
+// map.js v4.136.3615
 "use strict";
 // Shared controller state and API helpers are defined in app.js.
 
@@ -720,11 +720,12 @@ function renderMap(animate = false) {
         try {
           const result = await api("device/control", {device_id:device.id,action:"update"});
           result.observed_at ??= Date.now();
+          result.update_target = data.build?.revision;
           data.device_runtime ??= {}; data.device_runtime[device.id] = result;
-          notice(OaclisSettings.text("Aggiornamento Oaclis avviato su ") + device.name);
+          notifyDeviceUpdates(true);
         } catch (error) {
           console.error("Oaclis update:", error);
-          notice(OaclisSettings.text("Aggiornamento non riuscito"));
+          if (!error.notified) notice(device.name + " · " + OaclisSettings.text("Aggiornamento non riuscito") + "\n" + error.message);
         } finally { delete version.dataset.busy; renderConnections(); }
       });
       actions.append(version);

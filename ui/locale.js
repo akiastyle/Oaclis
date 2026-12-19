@@ -1,4 +1,4 @@
-// locale.js v1.3.645
+// locale.js v1.3.653
 'use strict';
 window.OaclisSettings=(()=>{
  // Set language to 'it' or 'en' to pin it; 'auto' follows browser preferences.
@@ -232,6 +232,14 @@ window.OaclisSettings=(()=>{
   "Disattivazione blocco standby…": "Allowing sleep…",
   "Aggiornamento non riuscito": "Update failed",
   "Aggiornamento Oaclis avviato su": "Oaclis update started on",
+  "Aggiornamento Oaclis in corso": "Oaclis update in progress",
+  "Aggiornamento completato e verificato": "Update completed and verified",
+  "Verifica installazione": "Checking installation",
+  "Download aggiornamento": "Downloading update",
+  "Applicazione aggiornamento": "Applying update",
+  "Compilazione e installazione": "Building and installing",
+  "Riavvio": "Restarting",
+  "In attesa del dispositivo": "Waiting for device",
   "Oaclis è allineato su": "Oaclis is up to date on",
   "Riavvio Oaclis richiesto su": "Oaclis restart requested on",
   "Il dispositivo non comunica la versione installata": "The device is not reporting its installed version",
