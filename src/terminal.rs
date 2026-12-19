@@ -1,4 +1,4 @@
-// terminal.rs v1.40.738
+// terminal.rs v1.41.759
 //! Persistent tmux sessions; browser disconnects never stop Codex.
 use crate::{devices::Device, invalid};
 use serde_json::{Value, json};
@@ -123,7 +123,14 @@ fn working_directory(home:&Path,root:&Path,chat:&str)->io::Result<PathBuf> {
     BufReader::new(file.take(1024*1024+1)).read_line(&mut line)?;
     if line.len()>1024*1024 { return Err(invalid("Metadati chat troppo grandi")); }
     let meta:Value=serde_json::from_str(&line)?;
-    Ok(meta["payload"]["cwd"].as_str().map(Path::new).filter(|p|p.is_dir()).unwrap_or(home).to_path_buf())
+    let Some(cwd)=meta["payload"]["cwd"].as_str().map(Path::new)else{return Ok(home.into());};
+    if cwd.is_dir() && cwd.join(".").metadata().is_ok(){return Ok(cwd.into());}
+    if crate::paths::validate_absolute(cwd).is_err(){return Ok(home.into());}
+    let relative=cwd.strip_prefix("/root").ok().or_else(||{
+        ["/home","/Users"].iter().find_map(|base|cwd.strip_prefix(base).ok().and_then(|path|{let mut parts=path.components();parts.next()?;Some(parts.as_path())}))
+    });
+    let mapped=relative.map(|relative|home.join(relative));
+    Ok(mapped.filter(|p|p.is_dir()&&p.join(".").metadata().is_ok()).unwrap_or_else(||home.into()))
 
 }
 fn open(home: &Path, root: &Path, chat: &str, session: &str, access: &str, model:&str) -> io::Result<()> {
@@ -347,6 +354,18 @@ pub fn request(device: Option<&Device>, value: &Value) -> io::Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn transferred_chat_resumes_in_the_corresponding_local_home() {
+        let home=std::env::temp_dir().join(format!("oaclis-cwd-fixture-{}",std::process::id()));
+        let root=home.join("codex");let project=home.join("oaclis-cwd-project-fixture");
+        std::fs::create_dir_all(&project).unwrap();std::fs::create_dir_all(root.join("sessions")).unwrap();std::fs::create_dir_all(home.join(".config/oaclis")).unwrap();
+        let archive=root.join("sessions/rollout-cwd-fixture.jsonl");
+        for cwd in ["/root/oaclis-cwd-project-fixture","/home/oaclis-missing-owner/oaclis-cwd-project-fixture"] {
+            std::fs::write(&archive,json!({"payload":{"cwd":cwd}}).to_string()).unwrap();
+            assert_eq!(working_directory(&home,&root,"cwd-fixture").unwrap(),project);
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
     #[test]
     fn stop_ends_only_the_selected_console_session_and_clears_its_capture() {
         let chat=format!("stop-fixture-{}",std::process::id());let session=format!("oaclis-{chat}");

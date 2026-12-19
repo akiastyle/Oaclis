@@ -1,4 +1,4 @@
-// map.js v4.137.3668
+// map.js v4.137.3680
 "use strict";
 // Shared controller state and API helpers are defined in app.js.
 
@@ -874,7 +874,7 @@ function renderConnections() {
   renderActiveLinkFlows();
   updateAccessChatActivity();
   const root=$("#nodes");
-  const graph=JSON.stringify([chatLinks,link,linkPositions,data.connections,data.appearance,data.chats?.map(chat=>[chat.id,chat.name]),data.deleted_chats,data.mobile_devices?.map(({id,active,chat_ids})=>[id,active,chat_ids])]);
+  const graph=JSON.stringify([chatLinks,link,linkPositions,data.connections,data.appearance,data.chats?.map(chat=>[chat.id,chat.name]),data.deleted_chats,data.mobile_devices?.map(({id,active,chat_ids,gateway,gateway_chats})=>[id,active,chat_ids,gateway,gateway_chats])]);
   if(root.connectionLinksState!==graph){root.connectionLinksState=graph;renderLink();}
   document.querySelectorAll(".map-node").forEach((node) => {
     const id = node.dataset.id;
@@ -984,16 +984,18 @@ function mobileAccessGroups() {
   for (const chat of data.chats) catalog.set(chat.id,chat);
   for (const phone of data.mobile_devices || []) {
     const entries = (phone.chat_ids || []).filter(id=>!deleted.has(id)).map(id=>catalog.get(id) || {id,name:id});
-    groups.push({...phone,source:master.id,target:phone.id,entries});
+    const gateway = phone.gateway && phone.gateway !== 'master' ? 'peer-'+phone.gateway : master.id;
+    groups.push({...phone,active:phone.active&&gateway===master.id,source:master.id,target:phone.id,entries});
     const authorized = new Map(entries.map(entry=>[entry.id,entry]));
     const standby = new Map();
     for (const connection of chatLinks) {
       if (connection.operation !== 'sync' || !authorized.has(connection.entry.id)) continue;
       const proofs = connection.flow?.proofs;
-      if (!proofs?.source?.sha256 || proofs.source.sha256 !== proofs.target?.sha256) continue;
+      const aligned = proofs?.source?.sha256 && proofs.source.sha256 === proofs.target?.sha256;
       for (const source of [connection.source,connection.target]) {
-        if (!computers.has(source)) continue;
-        if (!standby.has(source)) standby.set(source,{id:phone.id+'-'+source,name:phone.name,source,target:phone.id,active:false,entries:[]});
+        if (!computers.has(source) || (!aligned && !(source===gateway && phone.gateway_chats?.includes(connection.entry.id)))) continue;
+        if (source===gateway && phone.gateway_chats && !phone.gateway_chats.includes(connection.entry.id)) continue;
+        if (!standby.has(source)) standby.set(source,{id:phone.id+'-'+source,name:phone.name,source,target:phone.id,active:phone.active&&gateway===source,entries:[]});
         const group = standby.get(source);
         if (!group.entries.some(entry=>entry.id===connection.entry.id)) group.entries.push(authorized.get(connection.entry.id));
       }

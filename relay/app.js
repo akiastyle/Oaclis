@@ -1,4 +1,4 @@
-// app.js v2.136.1554
+// app.js v2.136.1564
 'use strict';
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{});
 const app=document.getElementById('app');
@@ -17,7 +17,7 @@ const voice=OaclisVoice.create(),drafts=new Map();
 let alertTimer,pushKey,pushRegistered=false;
 let authorizedJobs=[],chatJobIndicators=new Map();
 let localPagePreview=false;
-let authorizedChats=[],closeConsole=null,consoleWorkspace=null;
+let authorizedChats=[],closeConsole=null,consoleWorkspace=null,mobileEpoch=null;
 const consolePositions=new Map(),imageDrafts=new Map();
 function saveDraft(chatId,value){if(value)drafts.set(chatId,value);else drafts.delete(chatId);}
 function bindVoice(chat=null){
@@ -45,9 +45,10 @@ function message(text,error=false){let p=document.getElementById('message');if(!
 async function api(action,body={},signal){
  if(action==='console'){const signed=await OaclisMobileSecurity.sign(code,body);const {image,...rest}=body;body={...rest,signed};}
  const r=await fetch('/auth',{method:'POST',headers:{'Content-Type':'application/json','X-Device-Code':code},body:JSON.stringify({action,...body}),cache:'no-store',signal});
- if(!r.ok)throw Object.assign(new Error(r.status===403?OaclisSettings.text('Accesso non autorizzato.'):OaclisSettings.text('Collegamento temporaneamente non disponibile. Riprova.')),{status:r.status});
- const result=await r.json();
+ const result=r.ok?await r.json():await r.json().catch(()=>({}));
  OaclisMobileSecurity.update(result.security);
+ if(result.security?.epoch)mobileEpoch=result.security.epoch;
+ if(!r.ok)throw Object.assign(new Error(r.status===403?OaclisSettings.text('Accesso non autorizzato.'):OaclisSettings.text(result.error||'Collegamento temporaneamente non disponibile. Riprova.')),{status:r.status});
  if(action==='console'&&result.request_id!==JSON.parse(body.signed.payload).id)throw Object.assign(new Error(OaclisSettings.text('Collegamento temporaneamente non disponibile. Riprova.')),{status:409});
  return result;
 }
@@ -257,6 +258,9 @@ async function openConsole(chat,adjacent=false){
    try{
     if(pending){const previous=pending;await complete(previous);if(previous.pane===pane&&operation==='read')return true;}
     if(closed||pane.closed)return false;
+    if(pane.epoch!==mobileEpoch){pane.epoch=mobileEpoch;pane.ready=false;}
+    if(operation==='read'&&!pane.ready)operation='open';
+    if(operation==='input'&&!pane.ready)throw Error(OaclisSettings.text('Collegamento temporaneamente non disponibile. Riprova.'));
     if(operation==='open'&&pane.ready)operation='read';
     if(pane.reconnecting&&!document.hidden){try{navigator.vibrate?.(100);}catch{}}
     const currentReader=pane===active?voice.reader:null,speechGeneration=currentReader?.stamp();

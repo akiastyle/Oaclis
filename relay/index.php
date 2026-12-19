@@ -1,5 +1,5 @@
 <?php
-// index.php v1.9.914
+// index.php v2.11.1009
 declare(strict_types=1);
 const ORIGIN = 'https://oaclis.krprojects.it';
 const PRIVATE_DIR = __DIR__ . '/../../.ac6d0ce49a137e5490ba0324';
@@ -34,6 +34,60 @@ $cookieKey=hash('sha256','oaclis-cookie-v1:'.$config['admin_hash'],true);
         }
         throw new RuntimeException('Relay state temporarily unreadable');
     }
+// A single relay-owned gateway; claimed commands are never moved or replayed.
+function mobileGateway(array &$state,string $host,array $input,int $now): string {
+    $gateway=$state['mobile_gateway']??['owner'=>'master','master_seen'=>0,'backups'=>[],'seen'=>[],'dirty'=>[],'available'=>[]];
+    $previous=$gateway['owner'];
+    if ($host==='master') {
+        $gateway['master_seen']=$now;
+        if (array_key_exists('backups',$input)) {
+            $backups=$input['backups'];
+            if (!is_array($backups)||count($backups)>64) throw new RuntimeException('Invalid backup hosts');
+            foreach ($backups as $id=>$chats) {
+                if (!preg_match('/^[a-f0-9]{32}$/D',(string)$id)||!is_array($chats)||count($chats)>500) throw new RuntimeException('Invalid backup host');
+                foreach ($chats as $chat=>$proof) if (!preg_match('/^[A-Za-z0-9_-]{1,160}$/D',(string)$chat)||($proof!==null&&(!is_string($proof)||!preg_match('/^[a-f0-9]{64}$/D',$proof)))) throw new RuntimeException('Invalid backup chat');
+            }
+            $gateway['backups']=$backups;
+            $gateway['seen']=array_intersect_key($gateway['seen'],$backups);
+            if ($previous!=='master') $gateway['available']=array_intersect_key($gateway['available'],$backups[$previous]??[]);
+            foreach ($gateway['dirty'] as $chat=>$dirty) {
+                $proof=$backups[$dirty['host']][$chat]??null;
+                if (is_string($proof)&&$proof!==$dirty['proof']) unset($gateway['dirty'][$chat]);
+            }
+        }
+    } elseif (isset($gateway['backups'][$host])) {
+        $gateway['seen'][$host]=$now;
+    } else { return 'master'; }
+    $busy=false;
+    foreach ($state['devices'] as $phone) {
+        $job=$phone['console']??[];
+        if (($job['until']??0)>=$now&&!isset($job['result'])&&!empty($job['claimed'])&&($job['host']??'master')===$previous) {$busy=true;break;}
+    }
+    $masterOnline=$gateway['master_seen']>=$now-10;
+    $ownerOnline=$previous==='master'?$masterOnline:($gateway['seen'][$previous]??0)>=$now-10;
+    $dirtyOwner=false;
+    foreach ($gateway['dirty'] as $dirty) if ($dirty['host']===$previous) {$dirtyOwner=true;break;}
+    if (!$busy) {
+        if ($host==='master' && (!$ownerOnline || !$dirtyOwner || !$gateway['available'])) $gateway['owner']='master';
+        elseif (!$masterOnline&&!$ownerOnline&&$host!=='master') {
+            $available=array_filter($gateway['backups'][$host],fn($proof)=>is_string($proof));
+            foreach ($gateway['dirty'] as $chat=>$dirty) if ($dirty['host']===$host&&array_key_exists($chat,$gateway['backups'][$host])) $available[$chat]=$dirty['proof'];
+            if ($available) {$gateway['owner']=$host;$gateway['available']=$available;}
+        }
+    }
+    if ($gateway['owner']!==$previous) {
+        unset($state['jobs'],$state['jobs_received'],$state['active_chats'],$state['desktop_shot_device'],$state['console_security']);
+        if ($gateway['owner']==='master') $gateway['available']=[];
+    }
+    $state['mobile_gateway']=$gateway;
+    return $gateway['owner'];
+}
+function mobileChatAvailable(array $state,string $chat): bool {
+    $gateway=$state['mobile_gateway']??[];
+    $owner=$gateway['owner']??'master';
+    $dirty=$gateway['dirty'][$chat]['host']??null;
+    return ($dirty===null||$dirty===$owner)&&($owner==='master'||isset($gateway['available'][$chat]));
+}
 function rememberDevice(string $device,bool $locked=false): void {
     global $cookieKey;
     $claim=$device.'.'.(int)$locked;
@@ -95,9 +149,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $deviceId=preg_match('/^[a-f0-9]{64}$/D',$device)?hash('sha256',$device):'';
         $admin=$_SERVER['HTTP_X_ADMIN_KEY']??'';
         $isAdmin=hash_equals($config['admin_hash'],hash('sha256',$admin));
+        $host=$input['host']??'master';
+        $isBackup=$action==='console-exchange'&&is_string($host)&&preg_match('/^[a-f0-9]{32}$/D',$host)&&hash_equals(hash_hmac('sha256','oaclis-mobile-backup-v1:'.$host,$config['admin_hash']),$admin);
         $adminActions=['admin-list','chat-access','set-chat-access','invite','approve','revoke','console-exchange'];
         $authenticated=$deviceId!=='' && ($session['auth']['device']??'')===$deviceId && ($session['auth']['until']??0)>=time();
-        if (!$isAdmin && !$authenticated) {
+        if (!$isAdmin && !$isBackup && !$authenticated) {
             // Fixed shards bound disk usage; use the connection address, never forwarded headers.
             $bucket=substr(hash('sha256',$_SERVER['REMOTE_ADDR']??''),0,2);
             $limit=fopen(PRIVATE_DIR.'/rate-'.$bucket,'c+');
@@ -110,7 +166,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (fwrite($limit,$window.' '.($count+1))===false) throw new RuntimeException();
             flock($limit,LOCK_UN); fclose($limit);
         }
-        if (!$isAdmin && in_array($action,$adminActions,true)) { http_response_code(403); exit; }
+        if (!$isAdmin && !$isBackup && in_array($action,$adminActions,true)) { http_response_code(403); exit; }
         $db=fopen(PRIVATE_DIR.'/state.lock','c+');
         if (!$db || !flock($db,LOCK_EX)) throw new RuntimeException();
         $raw=readState();
@@ -271,13 +327,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 break;
             }
+            if (!mobileChatAvailable($state,$chat)) respond(['error'=>'Chat non disponibile sul dispositivo attivo.'],409);
             $operation=$input['operation']??''; $text=$input['text']??''; $key=$input['key']??'';
+            if ($operation==='create'&&($state['mobile_gateway']['owner']??'master')!=='master') respond(['error'=>'Creazione chat disponibile quando il master è attivo.'],409);
             if (!in_array($operation,['open','read','stop','input','create','engines','models','project','alert','alert-push','desktop-shot'],true) || !is_string($text) || mb_strlen($text)>8000 || str_contains($text,"\0") || !in_array($key,['','Enter','Escape','Tab','Up','Down','Left','Right','BSpace','C-c','C-t','1','2','3','S-Left'],true)) throw new RuntimeException();
             if ($operation==='desktop-shot'&&(($state['desktop_shot_device']??null)!==$deviceId||!str_starts_with($text,'http://localhost/')||strlen($text)>2048)) respond([],403);
             $signed=$input['signed']??null;
             if (!is_array($signed) || !is_string($signed['payload']??null) || strlen($signed['payload'])>786432 || !is_string($signed['signature']??null) || !preg_match('/^[a-f0-9]{128}$/D',$signed['signature'])) respond([],403);
             $packet=json_decode($signed['payload'],true,16,JSON_THROW_ON_ERROR);
             if (!is_array($packet) || ($packet['purpose']??'')!=='oaclis-console-v1' || ($packet['device']??'')!==$deviceId || ($packet['chat_id']??'')!==$chat || ($packet['action']??'')!==$operation || ($packet['text']??null)!==$text || ($packet['key']??null)!==$key || !is_string($packet['id']??null) || !preg_match('/^[a-f0-9]{32}$/D',$packet['id'])) respond([],403);
+            if (isset($state['console_security']['epoch'])&&($packet['epoch']??null)!==$state['console_security']['epoch']) respond(['security'=>['epoch'=>$state['console_security']['epoch'],'time'=>$state['console_security']['time']]],409);
             if (!is_bool($packet['speech']??false) || (($packet['speech_cursor']??null)!==null && (!is_int($packet['speech_cursor']) || $packet['speech_cursor']<0))) respond([],403);
             if (isset($packet['screen_revision']) && (!is_string($packet['screen_revision']) || !preg_match('/^[a-f0-9]{64}$/Di',$packet['screen_revision']))) respond([],403);
             if ($operation==='create' && (trim($text)==='' || mb_strlen($text)>160 || $key!=='' || isset($packet['image']) || !is_string($packet['icon']??'') || !preg_match('/^[a-z]*$/D',$packet['icon']??''))) respond([],400);
@@ -297,7 +356,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $result=['request_id'=>$id];
             break;
         case 'console-exchange':
-            if (!$isAdmin) respond([],403);
+            if (!$isAdmin&&!$isBackup) respond([],403);
+            $host=$isAdmin?'master':$host;
+            $owner=mobileGateway($state,$host,$input,time());
+            if ($owner!==$host) {
+                $result=['host'=>$owner,'commands'=>[],'console_active'=>false];
+                if ($isAdmin&&$owner!=='master') $result['available_chats']=array_keys($state['mobile_gateway']['available']??[]);
+                break;
+            }
             $shotDevice=$input['desktop_shot_device']??null;
             $state['desktop_shot_device']=is_string($shotDevice)&&preg_match('/^[a-f0-9]{64}$/D',$shotDevice)?$shotDevice:null;
             $security=$input['security']??null;
@@ -322,7 +388,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             foreach (($input['results']??[]) as $answer) {
                 $target=$answer['device']??''; $job=$state['devices'][$target]['console']??[];
-                if (($job['id']??'')!==($answer['id']??null) || ($job['until']??0)<time() || ($state['devices'][$target]['status']??'')!=='approved' || !in_array($job['chat_id'],array_column($state['devices'][$target]['chats']??[],'id'),true)) continue;
+                if (($job['host']??'master')!==$host || ($job['id']??'')!==($answer['id']??null) || ($job['until']??0)<time() || ($state['devices'][$target]['status']??'')!=='approved' || !in_array($job['chat_id'],array_column($state['devices'][$target]['chats']??[],'id'),true)) continue;
                 unset($state['devices'][$target]['console']['signed']);
                 if (($job['operation']??'')==='desktop-shot') {
                     $image=$answer['desktop_image']??null;
@@ -369,13 +435,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (($unchanged||is_string($screen))&&is_array($answer['jobs']??null)&&array_is_list($answer['jobs'])&&strlen(json_encode($answer['jobs']))<=65536&&!array_filter($answer['jobs'],fn($row)=>!is_array($row)||($row['chat_id']??null)!==$job['chat_id'])) $state['devices'][$target]['console']['result']['jobs']=$answer['jobs'];
                 if (($unchanged||is_string($screen))&&is_array($answer['speech']??null)&&strlen(json_encode($answer['speech'],JSON_UNESCAPED_UNICODE))<=10000) $state['devices'][$target]['console']['result']['speech']=$answer['speech'];
             }
-            $result=['commands'=>[], 'console_active'=>false];
+            $result=['host'=>$host,'commands'=>[], 'console_active'=>false];
+            if ($isBackup) {
+                $result['available_chats']=array_keys($state['mobile_gateway']['available']??[]);
+                $result['devices']=[];
+                foreach ($state['devices'] as $id=>$phone) {
+                    if ($phone['status']!=='approved') continue;
+                    $ids=array_values(array_filter(array_column($phone['chats']??[],'id'),fn($chat)=>mobileChatAvailable($state,$chat)));
+                    if ($ids) $result['devices'][]=['id'=>'mobile-'.$id,'name'=>$phone['name'],'kind'=>'mobile','active'=>($phone['lastSeen']??0)>=time()-30,'chat_ids'=>$ids];
+                }
+            }
             foreach ($state['devices'] as $id=>$phone) {
                 $job=$phone['console']??[];
                 if ($phone['status']==='approved' && ($job['until']??0)>=time()) $result['console_active']=true;
                 if ($phone['status']==='approved' && ($job['until']??0)>=time() && !isset($job['result']) && in_array($job['chat_id'],array_column($phone['chats']??[],'id'),true)) {
                     if (!empty($job['claimed'])) continue;
+                    $packet=json_decode($job['signed']['payload']??'{}',true);
+                    if (!mobileChatAvailable($state,$job['chat_id'])||($packet['epoch']??null)!==$security['epoch']) {
+                        $state['devices'][$id]['console']['result']=['error'=>'Collegamento aggiornato. Riprova.'];continue;
+                    }
                     $state['devices'][$id]['console']['claimed']=true;
+                    $state['devices'][$id]['console']['host']=$host;
+                    if ($host!=='master'&&($job['operation']??'')==='input'&&(($packet['text']??'')!==''||in_array($packet['key']??'',['Enter','1','2','3','C-c','Escape'],true))) {
+                        $chat=$job['chat_id'];$state['mobile_gateway']['dirty'][$chat]??=['host'=>$host,'proof'=>$state['mobile_gateway']['available'][$chat]];
+                    }
                     $result['commands'][]=['device'=>$id,'id'=>$job['id'],'signed'=>$job['signed']??null];
                     break;
                 }
@@ -388,7 +471,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $jobs=array_values(array_filter($state['jobs']??[],fn($job)=>in_array($job['chat_id']??null,$allowed,true)));
             foreach ($jobs as &$job) if (($state['console_security']['received_at']??0)<time()-30) $job['stale']=true;
             unset($job);
-            $chats=$record['chats']??[];
+            $chats=array_values(array_filter($record['chats']??[],fn($chat)=>mobileChatAvailable($state,$chat['id'])));
             foreach ($chats as &$chat) $chat['active']=($state['console_security']['received_at']??0)>=time()-30&&in_array($chat['id'],$state['active_chats']??[],true);
             unset($chat);
             $result=['message'=>'Accesso autorizzato','name'=>$record['name'],'time'=>gmdate('c'),'chats'=>$chats,'jobs'=>$jobs,'push_key'=>$pushKeys['publicKey']??null,'push_enabled'=>isset($record['push']),'desktop_shot'=>($state['desktop_shot_device']??null)===$deviceId];

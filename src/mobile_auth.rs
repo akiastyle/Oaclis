@@ -1,4 +1,4 @@
-// mobile_auth.rs v1.52.765
+// mobile_auth.rs v1.56.845
 //! Local mobile authority: QR-bound keys, chat grants and signed, non-replayable requests.
 use crate::invalid;
 use ring::{hmac, rand::{SecureRandom, SystemRandom}, signature};
@@ -27,7 +27,7 @@ struct Settings { admin_key:String, #[serde(default)] authorization:Authority }
 struct SignedRequest { #[serde(default)] screen_revision:String, purpose:String, epoch:String, device:String, id:String, issued:u64, chat_id:String, action:String, text:String, key:String, #[serde(default)] speech:bool, #[serde(default)] speech_cursor:Option<u64>, #[serde(default)] image:Option<String>, #[serde(default)] icon:String, #[serde(default)] model:String, #[serde(default)] engine:String }
 
 pub(crate) struct Store {
-    config:PathBuf,
+    file:PathBuf,
     settings:RwLock<Arc<Settings>>,
     writer:Mutex<()>,
     epoch:String,
@@ -46,15 +46,62 @@ fn verify(public_key:&str,payload:&str,proof:&str)->io::Result<()> {
     signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED,key).verify(payload.as_bytes(),&proof)
         .map_err(|_|invalid("Firma mobile non valida"))
 }
+static STORES:OnceLock<Mutex<BTreeMap<PathBuf,Arc<Store>>>>=OnceLock::new();
 pub(crate) fn at(config:&Path)->io::Result<Arc<Store>> {
-    static STORES:OnceLock<Mutex<BTreeMap<PathBuf,Arc<Store>>>>=OnceLock::new();
     let config=config.canonicalize()?;
     let mut stores=STORES.get_or_init(Default::default).lock().unwrap();
     if let Some(store)=stores.get(&config){return Ok(store.clone());}
-    let settings:Settings=serde_json::from_reader(std::io::BufReader::new(crate::open_regular(&config.join("mobile-relay.json"))?.0)).map_err(|_|invalid("Collegamento mobile da configurare"))?;
+    let file=if config.join("mobile-relay.json").is_file(){config.join("mobile-relay.json")}else{config.join("mobile-backup.json")};
+    let settings:Settings=serde_json::from_reader(std::io::BufReader::new(crate::open_regular(&file)?.0)).map_err(|_|invalid("Collegamento mobile da configurare"))?;
     unhex(&settings.admin_key,32)?;
-    let store=Arc::new(Store{config:config.clone(),settings:RwLock::new(Arc::new(settings)),writer:Mutex::new(()),epoch:random()?,seen:Mutex::new(BTreeMap::new()),last_time:AtomicU64::new(now())});
+    let store=Arc::new(Store{file,settings:RwLock::new(Arc::new(settings)),writer:Mutex::new(()),epoch:random()?,seen:Mutex::new(BTreeMap::new()),last_time:AtomicU64::new(now())});
     stores.insert(config,store.clone());Ok(store)
+}
+/// Only previously copied chats may be offered by a paired backup; a null proof means its copy diverged.
+pub(crate) fn backup_profiles(config:&Path)->io::Result<BTreeMap<String,BTreeMap<String,Option<String>>>> {
+    let mut profiles=BTreeMap::<String,BTreeMap<String,Option<String>>>::new();
+    if !config.join("mobile-relay.json").is_file(){return Ok(profiles);}
+    let authority=at(config)?.authority();
+    let allowed:BTreeSet<_>=authority.phones.values().flat_map(|phone|phone.chats.iter().map(String::as_str)).collect();
+    let state=crate::state_store::snapshot(config)?;
+    for link in state.links.values() {
+        if link["operation"]!="sync" || link["scopes"]["chat"]==false {continue;}
+        let Some(chat)=link["entry"]["id"].as_str().filter(|id|allowed.contains(id)) else {continue;};
+        let other=if link["source"]=="master"{&link["target"]}else if link["target"]=="master"{&link["source"]}else{continue;};
+        let Some(peer)=other.as_str().and_then(|id|id.strip_prefix("peer-")).filter(|id|id.len()==32&&id.bytes().all(|b|b.is_ascii_hexdigit()))else{continue;};
+        let Some(source)=link["flow"]["proofs"]["source"]["sha256"].as_str()else{continue;};
+        let Some(target)=link["flow"]["proofs"]["target"]["sha256"].as_str()else{continue;};
+        profiles.entry(peer.into()).or_default().insert(chat.into(),(source==target).then(||source.to_owned()));
+    }
+    Ok(profiles)
+}
+pub(crate) fn backup_payload(config:&Path,peer:&str)->io::Result<Option<Value>> {
+    let profiles=backup_profiles(config)?;
+    let Some(chats)=profiles.get(peer)else{return Ok(None);};
+    let master=at(config)?;
+    let mut authorization=master.authority();authorization.invitations.clear();
+    for phone in authorization.phones.values_mut(){phone.chats.retain(|id|chats.contains_key(id));}
+    authorization.phones.retain(|_,phone|!phone.chats.is_empty());
+    let hash=hex(&Sha256::digest(master.admin_key().as_bytes()));
+    let token=hex(hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256,hash.as_bytes()),format!("oaclis-mobile-backup-v1:{peer}").as_bytes()).as_ref());
+    Ok(Some(json!(Settings{admin_key:token,authorization})))
+}
+pub(crate) fn provision_backup(config:&Path,value:&Value)->io::Result<()> {
+    if config.join("mobile-relay.json").is_file() || std::fs::read_to_string(config.join("role")).unwrap_or_default().trim()!="client"{return Ok(());}
+    let mut next:Settings=serde_json::from_value(value.clone())?;unhex(&next.admin_key,32)?;next.authorization.invitations.clear();
+    for (id,phone) in &next.authorization.phones {unhex(id,32)?;unhex(&phone.public_key,65)?;if phone.chats.iter().any(|id|!crate::devices::identifier(id)){return Err(invalid("Autorizzazione mobile non valida"));}}
+    let config=config.canonicalize()?;
+    let mut stores=STORES.get_or_init(Default::default).lock().unwrap();
+    if let Some(store)=stores.get(&config) {
+        let _writer=store.writer.lock().unwrap();
+        if **store.settings.read().unwrap()!=next {crate::staging::save_json(&store.file,&next)?;*store.settings.write().unwrap()=Arc::new(next);}
+    }else{
+        let file=config.join("mobile-backup.json");
+        crate::staging::save_json(&file,&next)?;
+        let store=Arc::new(Store{file,settings:RwLock::new(Arc::new(next)),writer:Mutex::new(()),epoch:random()?,seen:Mutex::new(BTreeMap::new()),last_time:AtomicU64::new(now())});
+        stores.insert(config,store);
+    }
+    Ok(())
 }
 impl Store {
     pub(crate) fn phone_name(&self,device:&str)->String {self.settings.read().unwrap().authorization.phones.get(device).map(|phone|phone.name.clone()).unwrap_or_else(||"Telefono".into())}
@@ -78,7 +125,7 @@ impl Store {
         let _writer=self.writer.lock().unwrap();
         let old=self.settings.read().unwrap().clone();let mut next=(*old).clone();
         let result=edit(&mut next.authorization)?;
-        if next!=*old {crate::staging::save_json(&self.config.join("mobile-relay.json"),&next)?;*self.settings.write().unwrap()=Arc::new(next);}
+        if next!=*old {crate::staging::save_json(&self.file,&next)?;*self.settings.write().unwrap()=Arc::new(next);}
         Ok(result)
     }
     pub(crate) fn security(&self)->Value {json!({"epoch":self.epoch,"time":now()})}
@@ -173,6 +220,25 @@ mod tests {
         json!({"device":"b".repeat(64),"id":id,"signed":{"signature":hex(key.sign(&SystemRandom::new(),payload.as_bytes()).unwrap().as_ref()),"payload":payload}})
     }
     #[test]
+    fn standby_receives_only_shared_chat_grants_and_a_scoped_token() {
+        let (root,master,key,binding)=fixture();let phone="b".repeat(64);let peer="c".repeat(32);
+        master.approve(&phone,"Phone",&binding).unwrap();master.grants(&phone,BTreeSet::from(["shared-chat".into(),"local-chat".into()])).unwrap();
+        crate::state_store::change(&root,|state| {
+            Arc::make_mut(&mut state.links).insert("fixture".into(),json!({"entry":{"id":"shared-chat"},"source":"master","target":format!("peer-{peer}"),"operation":"sync","flow":{"proofs":{"source":{"sha256":"a".repeat(64)},"target":{"sha256":"a".repeat(64)}}}}));Ok(())
+        }).unwrap();
+        let payload=backup_payload(&root,&peer).unwrap().unwrap();
+        assert_ne!(payload["admin_key"],master.admin_key());
+        assert_eq!(payload["authorization"]["phones"][&phone]["chats"],json!(["shared-chat"]));
+        assert_eq!(payload["authorization"]["invitations"],json!({}));
+        let client=root.join("client");std::fs::create_dir(&client).unwrap();std::fs::write(client.join("role"),"client").unwrap();
+        provision_backup(&client,&payload).unwrap();let backup=at(&client).unwrap();
+        assert_ne!(backup.epoch,master.epoch);
+        assert!(!client.join("mobile-relay.json").exists());
+        assert!(backup.command(&command(&backup,&key,&"1".repeat(32),"shared-chat",now())).is_ok());
+        assert!(backup.command(&command(&backup,&key,&"2".repeat(32),"local-chat",now())).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn mobile_list_telemetry_contains_only_granted_chats() {
         let (root,store,_key,binding)=fixture();let device="b".repeat(64);
         store.approve(&device,"Phone",&binding).unwrap();store.grants(&device,BTreeSet::from(["allowed-list-job".into()])).unwrap();
@@ -240,7 +306,7 @@ mod tests {
         let (root,store,key,binding)=fixture();let device="b".repeat(64);
         store.approve(&device,"Phone",&binding).unwrap();store.grants(&device,BTreeSet::from(["allowed".into()])).unwrap();
         let packet=command(&store,&key,&"8".repeat(32),"allowed",now());
-        let restarted=Store{config:root.clone(),settings:RwLock::new(store.settings.read().unwrap().clone()),writer:Mutex::new(()),epoch:random().unwrap(),seen:Mutex::new(BTreeMap::new()),last_time:AtomicU64::new(now())};
+        let restarted=Store{file:root.join("mobile-relay.json"),settings:RwLock::new(store.settings.read().unwrap().clone()),writer:Mutex::new(()),epoch:random().unwrap(),seen:Mutex::new(BTreeMap::new()),last_time:AtomicU64::new(now())};
         assert!(restarted.command(&packet).is_err());
         let packet=command(&restarted,&key,&"9".repeat(32),"allowed",now());assert!(restarted.command(&packet).is_ok());
         restarted.last_time.store(now()+60,Ordering::Relaxed);assert!(restarted.command(&command(&restarted,&key,&"a".repeat(32),"allowed",now())).is_err());
@@ -253,7 +319,7 @@ mod tests {
         let id=input["device"].as_str().unwrap();let binding=&input["binding"];
         let mut settings=Settings{admin_key:"a".repeat(64),authorization:Authority::default()};
         settings.authorization.invitations.insert(binding["invite_hash"].as_str().unwrap().into(),Invitation{secret:input["secret"].as_str().unwrap().into(),until:now()+60});
-        let store=Store{config:PathBuf::new(),settings:RwLock::new(Arc::new(settings)),writer:Mutex::new(()),epoch:input["epoch"].as_str().unwrap().into(),seen:Mutex::new(BTreeMap::new()),last_time:AtomicU64::new(now())};
+        let store=Store{file:PathBuf::new(),settings:RwLock::new(Arc::new(settings)),writer:Mutex::new(()),epoch:input["epoch"].as_str().unwrap().into(),seen:Mutex::new(BTreeMap::new()),last_time:AtomicU64::new(now())};
         let (_,public_key)=store.pairing(id,"Phone",binding).unwrap();
         let mut pinned=(*store.settings.read().unwrap().clone()).clone();
         pinned.authorization.phones.insert(id.into(),Phone{name:"Phone".into(),public_key,chats:BTreeSet::from(["fixture-chat".into()])});

@@ -1,4 +1,4 @@
-// mobile.rs v1.24.673
+// mobile.rs v1.24.726
 //! Explicit mobile invitations. Relay credentials never enter browser responses or logs.
 use crate::invalid;
 use qrcode::{QrCode, render::svg};
@@ -161,7 +161,7 @@ impl Registry {
 
 pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
     let registry = Arc::new(Registry { devices: Mutex::new(Vec::new()), exchange: Mutex::new(()) });
-    if enabled && config.join("mobile-relay.json").is_file() {
+    {
         let console_config = config.clone();
         let console_registry = registry.clone();
         thread::spawn(move || {
@@ -172,20 +172,51 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
             let mut last_read=String::new();
             let mut sent_jobs:Option<Vec<Value>>=None;
             let mut sent_active:Option<Vec<String>>=None;
-            let authority = match crate::mobile_auth::at(&console_config) { Ok(authority)=>authority,Err(_)=>return };
+            let authority = loop {match crate::mobile_auth::at(&console_config) {Ok(authority)=>break authority,Err(_) if enabled=>return,Err(_)=>thread::sleep(Duration::from_secs(5))}};
+            let host=if enabled{"master".to_owned()}else{match crate::state_store::identity(&console_config){Ok(id) if id.len()==32=>id,_=>return}};
+            let mut profiles=Value::Null;
+            let mut sent_profiles=None;
+            let mut profile_checked=std::time::Instant::now()-Duration::from_secs(10);
             let shot_device=std::fs::read_to_string(console_config.join("desktop-shot-device")).ok()
                 .map(|value|value.trim().to_owned())
                 .filter(|value|value.len()==64&&value.bytes().all(|byte|byte.is_ascii_hexdigit()));
+            let mut serving=enabled;
             loop {
                 let mut active = false;
-                let jobs=authority.visible_jobs();
-                let active_chats=authority.active_chats();
-                let mut packet=json!({"action":"console-exchange","results":results,"security":authority.security(),"desktop_shot_device":shot_device});
-                if sent_jobs.as_ref()!=Some(&jobs){packet["jobs"]=json!(jobs);}
-                if sent_active.as_ref()!=Some(&active_chats){packet["active_chats"]=json!(active_chats);}
+                let jobs=if serving{authority.visible_jobs()}else{vec![]};
+                let active_chats=if serving{authority.active_chats()}else{vec![]};
+                let mut packet=json!({"action":"console-exchange","host":host,"results":results,"security":authority.security(),"desktop_shot_device":shot_device});
+                if enabled && profile_checked.elapsed()>=Duration::from_secs(2) {
+                    if let Ok(backups)=crate::mobile_auth::backup_profiles(&console_config){profiles=json!(backups);}
+                    profile_checked=std::time::Instant::now();
+                }
+                let send_profiles=enabled && profiles.is_object() && sent_profiles.as_ref()!=Some(&profiles) && results.is_empty();
+                if send_profiles {packet["backups"]=profiles.clone();}
+                if serving && sent_jobs.as_ref()!=Some(&jobs){packet["jobs"]=json!(jobs);}
+                if serving && sent_active.as_ref()!=Some(&active_chats){packet["active_chats"]=json!(active_chats);}
                 if let Ok(reply) = request(&console_config, packet) {
-                    sent_active=Some(active_chats);
-                    sent_jobs=Some(jobs);
+                    if send_profiles && reply["host"].is_string(){sent_profiles=Some(profiles.clone());}
+                    let owner=reply["host"].as_str().unwrap_or("master");
+                    {
+                        let mut devices=console_registry.devices.lock().unwrap();
+                        if !enabled {
+                            let mut next=reply["devices"].as_array().cloned().unwrap_or_default();
+                            for phone in &mut next {if let Some(previous)=devices.iter().find(|p|p["id"]==phone["id"]){for key in ["flow_in","flow_out","chat_flows"]{if let Some(value)=previous.get(key){phone[key]=value.clone();}}}}
+                            *devices=next;
+                        }
+                        let gateway=if owner==host{"master"}else{owner};
+                        for phone in devices.iter_mut(){
+                            if phone["gateway"]!=gateway {for key in ["flow_in","flow_out","chat_flows"]{phone.as_object_mut().unwrap().remove(key);}}
+                            phone["gateway"]=json!(gateway);phone["gateway_chats"]=reply["available_chats"].clone();
+                        }
+                    }
+                    if owner!=host {
+                        serving=false;
+                        sent_active=None;sent_jobs=None;results.clear();deliveries.clear();pending_log=None;
+                        thread::sleep(Duration::from_secs(2));continue;
+                    }
+                    if serving {sent_active=Some(active_chats);sent_jobs=Some(jobs);}else{sent_active=None;sent_jobs=None;}
+                    serving=true;
                     active = reply["console_active"] == true;
                     if let Some((message,read))=pending_log.take() {
                         if !read || message!=last_read {crate::state_transport::log(message.clone());}
@@ -232,6 +263,7 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
                 thread::sleep(Duration::from_millis(if active { 200 } else { 2000 }));
             }
         });
+        if enabled && config.join("mobile-relay.json").is_file() {
         let worker = registry.clone();
         thread::spawn(move || {
          let mut last_appearance=None;
@@ -245,7 +277,7 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
                             let mut next=reply["devices"].as_array().unwrap().clone();
                             for device in &mut next {
                                 if let Some(previous)=devices.iter().find(|previous|previous["id"]==device["id"]) {
-                                    for key in ["flow_in","flow_out","chat_flows"] { if let Some(value)=previous.get(key){device[key]=value.clone();} }
+                                    for key in ["flow_in","flow_out","chat_flows","gateway","gateway_chats"] { if let Some(value)=previous.get(key){device[key]=value.clone();} }
                                     Registry::expire_flows(device,std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64);
                                 }
                             }
@@ -263,6 +295,7 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
             thread::sleep(Duration::from_secs(10));
          }
         });
+        }
     }
     registry
 }

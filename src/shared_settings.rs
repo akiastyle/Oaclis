@@ -1,4 +1,4 @@
-// shared_settings.rs v1.13.644
+// shared_settings.rs v1.13.650
 //! Native settings replication over existing, mutually approved SSH connections.
 use crate::{
     invalid, shared_records as records,
@@ -170,6 +170,7 @@ pub(crate) fn exchange(config: &Path, packet: Option<&Value>) -> io::Result<Valu
         }
         records::validate(&packet["records"])?;
         crate::chat_deletion::validate(&packet["deletions"])?;
+        if let Some(backup)=packet.get("mobile_backup"){crate::mobile_auth::provision_backup(config,backup)?;}
     }
     let local_name = std::env::var("HOSTNAME").unwrap_or_else(|_| "Oaclis".into());
     let master = std::fs::read_to_string(config.join("role"))
@@ -263,7 +264,10 @@ pub(crate) fn exchange(config: &Path, packet: Option<&Value>) -> io::Result<Valu
     })
 }
 fn sync_peer(config: &Path, peer: &str, device: &crate::devices::Device) -> io::Result<Value> {
-    let packet = exchange(config, None)?;
+    let mut packet = exchange(config, None)?;
+    if std::fs::read_to_string(config.join("role")).unwrap_or_default().trim()=="master" {
+        if let Some(backup)=crate::mobile_auth::backup_payload(config,peer)? {packet["mobile_backup"]=backup;}
+    }
     let response =
         crate::state_transport::remote(device, &json!({"kind":"shared-exchange","value":packet}))?;
     if response["sender"] != peer {
