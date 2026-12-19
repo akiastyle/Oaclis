@@ -1,4 +1,4 @@
-// environment.rs v1.21.820
+// environment.rs v1.21.821
 //! Chat environment analysis and destination preparation, independent of the UI.
 use crate::{
     devices::{self, Device},
@@ -334,6 +334,7 @@ pub fn execute(
     target_manifest.paths = target_paths.clone();
     target_manifest.configs.clear();
     target_manifest.plugins.clear();
+    target_manifest.fingerprints.clear();
     target_manifest.validate()?;
     if scopes.paths {
         for path in &target_paths { prepare_path(target_device, path)?; }
