@@ -1,4 +1,4 @@
-// environment.rs v1.21.739
+// environment.rs v1.21.744
 //! Chat environment analysis and destination preparation, independent of the UI.
 use crate::{
     devices::{self, Device},
@@ -449,6 +449,9 @@ mod tests {
         fs::create_dir_all(&target).unwrap();
         fs::write(target.join("file"),"old").unwrap();
         fs::write(target.join("keep"),"destination only").unwrap();
+        fs::create_dir(target.join("linked")).unwrap();
+        fs::write(target.join("linked/keep"),"remote data").unwrap();
+        std::os::unix::fs::symlink(target.join("linked"), first.join("linked")).unwrap();
         let mut list = staging::StagedFile::new(&root).unwrap();
         for path in [&first,&second] {list.file.write_all(path.strip_prefix("/").unwrap().as_os_str().as_encoded_bytes()).unwrap();list.file.write_all(b"/\0").unwrap();}
         list.file.flush().unwrap();
@@ -467,6 +470,8 @@ mod tests {
         assert!(progress);
         assert_eq!(fs::read_to_string(target.join("file")).unwrap(),"new source content");
         assert_eq!(fs::read_to_string(target.join("keep")).unwrap(),"destination only");
+        assert_eq!(fs::read_to_string(target.join("linked/keep")).unwrap(),"remote data");
+        assert!(target.join("linked").symlink_metadata().unwrap().is_dir());
         assert!(!target.join(".env").exists());
         assert_eq!(fs::read_to_string(destination.join(second.strip_prefix("/").unwrap()).join("file")).unwrap(),"second source");
         drop(list);

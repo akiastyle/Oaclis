@@ -1,4 +1,4 @@
-// rules.rs v1.19.571
+// rules.rs v1.19.594
 use crate::{
     devices::{self, Device},
     invalid, open_regular,
@@ -148,7 +148,7 @@ pub(crate) fn ensure_remote(device: &Device, directory: &Path) -> io::Result<()>
     ssh::file(device, &serde_json::json!({"operation":"mkdir","target":directory}))?;
     Ok(())
 }
-fn local_files(rule: &Rule, directory: &Path, files: &mut BTreeSet<PathBuf>) -> io::Result<()> {
+fn local_files(rule: &Rule, directory: &Path, files: &mut BTreeSet<PathBuf>, project: bool) -> io::Result<()> {
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let path = entry.path();
@@ -159,9 +159,13 @@ fn local_files(rule: &Rule, directory: &Path, files: &mut BTreeSet<PathBuf>) -> 
         if kind.is_dir() {
             // Si può attraversare una cartella non inclusa per raggiungere file selezionati.
             if !rule.exclude.iter().any(|p| rel.starts_with(p)) && !reserved_path(rel) {
-                local_files(rule, &path, files)?;
+                local_files(rule, &path, files, project)?;
             }
         } else if rule.selected(rel) {
+            // Project rsync uses --safe-links and ignores absolute symbolic links.
+            if project && kind.is_symlink() && fs::read_link(&path)?.is_absolute() {
+                continue;
+            }
             if !kind.is_file() {
                 return Err(invalid(format!(
                     "File speciale o link selezionato: {}",
@@ -183,7 +187,7 @@ pub(crate) fn selected_size(root: &Path) -> io::Result<(u64, u64)> {
         if !ancestor.symlink_metadata()?.is_dir() { return Err(invalid("Cartella sorgente non regolare o link")); }
     }
     let mut files = BTreeSet::new();
-    local_files(&rule, root, &mut files)?;
+    local_files(&rule, root, &mut files, true)?;
     let mut bytes = 0u64;
     for file in &files {
         let metadata = root.join(file).symlink_metadata()?;
@@ -202,7 +206,7 @@ pub(crate) fn selected_snapshot(root: &Path, previous: &serde_json::Value) -> io
     for ancestor in root.ancestors() {
         if !ancestor.symlink_metadata()?.is_dir() { return Err(invalid("Cartella sorgente non regolare o link")); }
     }
-    let mut files=BTreeSet::new();local_files(&rule,root,&mut files)?;
+    let mut files=BTreeSet::new();local_files(&rule,root,&mut files,true)?;
     let mut entries=serde_json::Map::new();let mut digest=Sha256::new();let mut bytes=0u64;
     for relative in files {
         let path=root.join(&relative);let (mut file,meta)=open_regular(&path)?;
@@ -312,7 +316,7 @@ pub fn execute(
     ensure_local(state)?;
     let mut files = BTreeSet::new();
     if rule.direction != Direction::Receive {
-        local_files(rule, &rule.local_root, &mut files)?;
+        local_files(rule, &rule.local_root, &mut files, false)?;
     }
     if rule.direction != Direction::Send {
         files.extend(remote_files(device, rule)?);
@@ -503,10 +507,15 @@ mod tests {
         let mut r = rule();
         r.local_root = root.clone();
         let mut files = BTreeSet::new();
-        local_files(&r, &root, &mut files).unwrap();
+        local_files(&r, &root, &mut files, false).unwrap();
         assert_eq!(files, BTreeSet::from([PathBuf::from("main.rs")]));
         std::os::unix::fs::symlink("main.rs", root.join("link")).unwrap();
-        assert!(local_files(&r, &root, &mut files).is_err());
+        assert!(local_files(&r, &root, &mut files, false).is_err());
+        fs::remove_file(root.join("link")).unwrap();
+        std::os::unix::fs::symlink(root.join("main.rs"), root.join("link")).unwrap();
+        assert_eq!(selected_size(&root).unwrap(), (6, 1));
+        assert_eq!(selected_snapshot(&root, &serde_json::Value::Null).unwrap()["files"], 1);
+        assert!(local_files(&r, &root, &mut files, false).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 }

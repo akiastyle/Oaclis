@@ -1,4 +1,4 @@
-// app.js v4.169.3295
+// app.js v4.170.3374
 "use strict";
 OaclisSettings.translate(document.body);
 let consoleWindow=null;
@@ -198,16 +198,28 @@ $("#sound").onclick = () => {
 function beep() {
   if ($("#sound").getAttribute("aria-pressed") === "true") OaclisReadAloud.feedback();
 }
+const apiFailures = new Map();
 async function api(path, value) {
-  const response = await fetch("/api/" + path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(value === undefined ? {} : value),
-  });
-  if (response.status === 403) throw Error(OaclisSettings.text("Operazione non riuscita"));
-  const result = await response.json();
-  if (!response.ok) throw Error(result.error || OaclisSettings.text("Operazione non riuscita"));
-  return result;
+  const key = JSON.stringify([path, value?.device_id, value?.source_device_id, value?.chat_id, value?.action, value?.operation]);
+  try {
+    const response = await fetch("/api/" + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(value === undefined ? {} : value),
+    });
+    if (response.status === 403) throw Error(OaclisSettings.text("Operazione non riuscita"));
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error || OaclisSettings.text("Operazione non riuscita"));
+    apiFailures.delete(key);
+    return result;
+  } catch (error) {
+    if (apiFailures.get(key) !== error.message) {
+      notice(error.message);
+      apiFailures.set(key,error.message);
+    }
+    error.notified = true;
+    throw error;
+  }
 }
 function notice(text, pending=false) {
   const element=$("#notice");
@@ -221,7 +233,7 @@ function guard(fn) {
     try {
       await fn(...args);
     } catch (e) {
-      notice(e.message);
+      if (!e.notified) notice(e.message);
     }
   };
 }
@@ -329,6 +341,49 @@ $('#jobs-monitor').onclick=()=>OaclisJobs.open($('#jobs-monitor'));
 $("#edit-device").onclick = () => editDevice(data.devices.find(d => d.id === sourceId), $("#edit-device"));
 const lastConnection = {};
 let statusRevisions = {};
+let notifiedOperationErrors = new Map();
+function notifyOperationErrors() {
+  const current = new Map(), messages = new Set(), linked = new Set();
+  const report = (key, title, error) => {
+    if (!error) return;
+    current.set(key,error);
+    if (notifiedOperationErrors.get(key) !== error) messages.add(title + "\n" + OaclisSettings.text(error));
+  };
+  for (const connection of chatLinks) {
+    const flow = connection.flow, key = JSON.stringify([connection.entry.id, connection.source, connection.target, flow?.generation]);
+    if (connection.operation === "console") continue;
+    const origin = flow?.newer === "target" ? connection.target : connection.source;
+    linked.add(origin + ":" + connection.entry.id);
+    if (flow?.phase === "checking") {
+      if (notifiedOperationErrors.has(key)) current.set(key, notifiedOperationErrors.get(key));
+      continue;
+    }
+    if (!["failed", "waiting", "waiting_inventory", "conflict"].includes(flow?.phase)) continue;
+    if (flow.error === "In attesa del check locale dei moduli attivi sulla sorgente") continue;
+    report(key, chatLabel(connection.entry) + " · " + OaclisSettings.text("Sincronizzazione interrotta"), flow.error);
+  }
+  for (const [category, records] of Object.entries({analyses:data.analyses, paths:data.preparations, apps:data.app_checks})) {
+    for (const [key, record] of Object.entries(records || {})) {
+      if (linked.has(key) || !["failed","partial"].includes(record.status)) continue;
+      const id = key.slice(key.indexOf(":")+1), entry = data.chats.find(chat=>chat.id===id);
+      if (!entry) continue;
+      const details = record.error || (record.paths || []).filter(item=>item.error).map(item=>item.path + ": " + item.error).join(" · ");
+      report(category + ":" + key, chatLabel(entry) + " · " + OaclisSettings.text("Operazione non riuscita"), details);
+    }
+  }
+  for (const [id,runtime] of Object.entries(data.device_runtime || {})) {
+    if (runtime.update?.status === "failed") {
+      const device=data.devices.find(value=>value.id===id);
+      report("update:"+id, (device?.name || "Oaclis") + " · " + OaclisSettings.text("Aggiornamento non riuscito"), runtime.update.error);
+    }
+  }
+  if (data.job?.status === "failed") {
+    report("job:"+data.job.chat_id, (data.job.title || "Oaclis") + " · " + OaclisSettings.text("Sincronizzazione interrotta"), data.job.message);
+  }
+  notifiedOperationErrors = current;
+  if (messages.size) notice([...messages].join("\n\n"));
+}
+
 async function poll() {
   const saved = saveLinks;
   await saved;
@@ -371,7 +426,6 @@ async function poll() {
         openChatTerminal({entry},null,'master');
       }
     }
-    if (previous?.update?.status === "running" && runtime.update?.status === "failed") { console.error("Oaclis update:", runtime.update.error); notice(OaclisSettings.text("Aggiornamento non riuscito")); }
     if (runtime.available === false || previous?.available === false || !previous?.observed_at || !runtime.observed_at || runtime.observed_at >= previous.observed_at) data.device_runtime[id] = runtime;
   }
   if (Array.isArray(next.mobile_devices) && !removingPresentation && !drag && !document.querySelector('.map-node[data-dragging="true"]')) {
@@ -393,6 +447,7 @@ async function poll() {
   if (Object.hasOwn(next,"app_checks")) data.app_checks = next.app_checks;
   if (Object.hasOwn(next,"transfers")) data.transfers = next.transfers;
   if (Object.hasOwn(next,"preparations")) data.preparations = next.preparations;
+  notifyOperationErrors();
   for (const editor of document.querySelectorAll(".chat-editor")) {
     if (editor.scopeEntry) { renderScopeDetails(editor, editor.scopeEntry); editor.updateVisibility?.(); }
   }
@@ -412,7 +467,7 @@ async function pollStatus() {
   polling = true;const started=Date.now();
   refreshCatalog();
   try { await poll(); }
-  catch (e) { notice(e.message); }
+  catch (e) { if (!e.notified) notice(e.message); }
   finally {
     polling = false;
     const transferring=data.job?.status==='running'||document.querySelector('.link-badge[data-motion-phase="transferring"]');

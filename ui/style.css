@@ -1,4 +1,4 @@
-/* style.css v2.0.1668 */
+/* style.css v2.0.1670 */
 :root {
   color-scheme: light;
   /* Typography */
@@ -488,6 +488,8 @@ progress {
   max-width: min(var(--notice-width), 90vw);
   font-size: var(--font-small);
   line-height: var(--leading-body);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 button,
 input,

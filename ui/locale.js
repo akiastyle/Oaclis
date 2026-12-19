@@ -1,4 +1,4 @@
-// locale.js v1.3.642
+// locale.js v1.3.645
 'use strict';
 window.OaclisSettings=(()=>{
  // Set language to 'it' or 'en' to pin it; 'auto' follows browser preferences.
@@ -260,6 +260,9 @@ window.OaclisSettings=(()=>{
   "Sincronizza verso la copia rimasta indietro": "Sync to the older copy",
   "Sincronizzazione in corso": "Sync in progress",
   "Sincronizzazione non disponibile": "Sync unavailable",
+  "Sincronizzazione interrotta": "Sync interrupted",
+  "In attesa del check locale dei moduli attivi sulla sorgente": "Waiting for local checks of the selected source modules",
+  "Le copie divergono: scegliere quale mantenere": "Copies diverge: choose which one to keep",
   "Check in corso": "Check in progress",
   "Analisi da eseguire": "Analysis required",
   "Analisi in corso…": "Analyzing…",

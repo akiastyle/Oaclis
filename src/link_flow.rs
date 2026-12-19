@@ -1,4 +1,4 @@
-// link_flow.rs v1.21.402
+// link_flow.rs v1.21.429
 //! Link lifecycle: compare immutable proofs, persist intent, never transfer from a poll.
 use crate::{devices::Device, environment, invalid, catalog};
 use serde_json::{Value, json};
@@ -94,6 +94,7 @@ fn match_modules(link: &Value, flow: &mut Value, source: Option<&Value>, target:
     let winner=newer.or_else(||flow["newer"].as_str()).unwrap_or("source").to_owned();
     let selected=if winner=="target" {target} else {source};
     let mut modules=json!({});let mut waiting=false;let mut changed=false;
+    let mut errors = Vec::new();
     for name in ["chat","paths","apps"] {
         let enabled=link["scopes"][name]!=false;
         let (a,b)=if name=="chat" {(Some(flow["proofs"]["source"]["sha256"].clone()),Some(flow["proofs"]["target"]["sha256"].clone()))}
@@ -107,14 +108,32 @@ fn match_modules(link: &Value, flow: &mut Value, source: Option<&Value>, target:
             && selected_signature.as_ref().is_some_and(|signature|signature==&receipt["signature"])
             && other_signature.as_ref().is_some_and(|signature|signature==&receipt["target_before"] || signature==&receipt["signature"]);
         let different=enabled && !empty && a!=b && !delivered;
-        if enabled && !available {waiting=true;}
+        if enabled && !available {
+            waiting=true;
+            if let Some(chat)=selected {
+                let module=&chat["sync_data"][name];
+                if let Some(error)=module["error"].as_str() {
+                    errors.push(error.to_owned());
+                }
+                for item in module["items"].as_array().into_iter().flatten() {
+                    if let Some(error)=item["error"].as_str() {
+                        let path=item["path"].as_str().unwrap_or("");
+                        errors.push(format!("{path}: {error}"));
+                    }
+                }
+                if name=="paths" && chat["analysis"]["status"]=="failed" {
+                    if let Some(error)=chat["analysis"]["error"].as_str() {errors.push(error.to_owned());}
+                }
+            }
+        }
         changed|=different;
         modules[name]=json!({"enabled":enabled,"changed":different,"ready":available,"source":a,"target":b});
     }
     flow["modules"]=modules;
     flow["newer"]=json!(winner);
     flow["phase"]=json!(if chat_phase=="conflict" {"conflict"} else if waiting {"waiting_inventory"} else if changed {"ready"} else {"aligned"});
-    flow["error"]=if waiting {json!("In attesa del check locale dei moduli attivi sulla sorgente")} else {Value::Null};
+    flow["error"]=if chat_phase=="conflict" {json!("Le copie divergono: scegliere quale mantenere")}
+        else if errors.is_empty() {Value::Null} else {json!(errors.join(" · "))};
 }
 
 pub(crate) fn inspect(config: &Path, codex: &Path, device: &Device, link: &Value, catalogs: &mut catalog::Catalogs) -> io::Result<Value> {
@@ -248,7 +267,11 @@ mod tests {
         let mut missing=json!({"proofs":{}});
         match_modules(&link,&mut missing,Some(&json!({})),None,"ready",Some("source"));
         assert_eq!(missing["phase"],"waiting_inventory");
+        assert!(missing["error"].is_null());
         assert!(!should_transfer(&link,&missing,true));
+        let failed=json!({"sync_data":{"paths":{"status":"partial","items":[{"path":"/root/project","error":"Accesso negato"}]}}});
+        match_modules(&link,&mut missing,Some(&failed),None,"ready",Some("source"));
+        assert_eq!(missing["error"],"/root/project: Accesso negato");
     }
     #[test]
     fn completed_delivery_survives_matching_without_claiming_apps_are_installed() {
