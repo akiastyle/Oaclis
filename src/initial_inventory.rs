@@ -1,4 +1,4 @@
-// initial_inventory.rs v2.24.1278
+// initial_inventory.rs v2.24.1289
 //! One initial inventory per local chat; saved results remain cached.
 use crate::{catalog::{local as catalog,remote as remote_catalog},devices,environment,invalid};
 use serde_json::{Value,json};
@@ -82,6 +82,7 @@ pub(crate) fn request(config: &Path, codex: &Path, analyses: &Arc<Mutex<std::col
         .and_then(|cs| cs.iter().find(|c| c["id"] == chat_id))
         .ok_or_else(|| invalid("Chat non trovata"))?;
     let revision = environment::revision(chat, device.as_ref());
+    let local_revision = environment::revision(chat, None);
     let cached = environment::database(&config, &key, "analysis-get", None)?;
     if matches!(cached["status"].as_str(), Some("ready" | "failed")) && v["force"] != true {
         return Ok(cached);
@@ -97,7 +98,7 @@ pub(crate) fn request(config: &Path, codex: &Path, analyses: &Arc<Mutex<std::col
     let config = config.to_path_buf();
     let chat_id = chat_id.to_owned();
     thread::spawn(move || {
-        let result = match environment::analyze(device.as_ref(), &path, &chat_id) {
+        let mut result = match environment::analyze(device.as_ref(), &path, &chat_id) {
             Ok(manifest) => {
                 if device.is_none() {
                     if let Err(error) = crate::preparation::refresh(&config,&chat_id,Path::new(&path),&manifest) { eprintln!("Oaclis: dimensioni sorgenti: {error}"); }
@@ -108,6 +109,14 @@ pub(crate) fn request(config: &Path, codex: &Path, analyses: &Arc<Mutex<std::col
                 json!({"status":"failed","revision":revision,"error":error.to_string()})
             }
         };
+        if let Some(device) = device.as_ref() {
+            let mut record = result.clone();
+            record["revision"] = json!(local_revision);
+            let saved = environment::key("master", &chat_id).and_then(|remote_key| {
+                crate::state_transport::remote(device, &json!({"kind":"database","operation":"analysis-save","key":remote_key,"value":record}))
+            });
+            if let Err(error) = saved { result = json!({"status":"failed","revision":revision,"error":format!("Salvataggio analisi sul dispositivo non riuscito: {error}")}); }
+        }
         if let Err(error) =
             environment::database(&config, &key, "analysis-save", Some(&result))
         {

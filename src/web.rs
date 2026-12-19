@@ -1,4 +1,4 @@
-// web.rs v2.29.1969
+// web.rs v2.29.1973
 //! Browser UI adapter. Transfer decisions remain in the existing core modules.
 use crate::{
     devices::{self, Device},
@@ -518,9 +518,11 @@ pub fn serve(home: PathBuf) -> io::Result<()> {
                     if let Some(chats) = result["chats"].as_array() {
                         for chat in chats {
                             if chat["analysis"].is_object() {
+                                let key=environment::key(&device.id, chat["id"].as_str().unwrap())?;
+                                if analyses.lock().unwrap().contains(&key) { continue; }
                                 let mut record = chat["analysis"].clone();
                                 record["revision"] = json!(environment::revision(chat, Some(&device)));
-                                environment::database(&config, &environment::key(&device.id, chat["id"].as_str().unwrap())?, "analysis-save", Some(&record))?;
+                                environment::database(&config, &key, "analysis-save", Some(&record))?;
                             }
                         }
                     }
