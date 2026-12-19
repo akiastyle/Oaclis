@@ -1,4 +1,4 @@
-// map.js v4.136.3617
+// map.js v4.137.3668
 "use strict";
 // Shared controller state and API helpers are defined in app.js.
 
@@ -109,8 +109,8 @@ function renderActiveLinkFlows() {
     updateLinkFlow(layer.querySelector('.connection-lines > path'), directions);
   }
   for (const path of document.querySelectorAll('#mobile-links > path')) {
-    const phone = data.mobile_devices?.find(device => device.id === path.dataset.id);
-    if(phone){updateLinkFlow(path,[]);renderMobileChatFlows(path,phone);continue;}
+    const phone = data.mobile_devices?.find(device => device.id === path.dataset.target);
+    if(phone){updateLinkFlow(path,[]);renderMobileChatFlows(path,path.dataset.active === "true" ? phone : {active:false});continue;}
     let directions = [];
     if (online(path.dataset.source) && online(path.dataset.target)) {
       const owner = data.device_runtime?.[path.dataset.source];
@@ -122,11 +122,11 @@ function renderActiveLinkFlows() {
 
 // One shared group of ports per device; multiple links reuse the same buttons.
 let linkFrame = 0, linkForce = false, mapMotionUntil = 0;
-function positionConnectionPorts() {
+function positionConnectionPorts(mobileGroups) {
   const allNodes = [...document.querySelectorAll('.map-node')];
   const rectangles = new Map(allNodes.map(node => [node, node.getBoundingClientRect()]));
   const nodes = allNodes.filter(node => node.dataset.kind === 'computer');
-  const topology = JSON.stringify([chatLinks.map(({source,target,operation})=>[source,target,operation]), (data.mobile_devices||[]).map(phone=>phone.id)]);
+  const topology = JSON.stringify([chatLinks.map(({source,target,operation})=>[source,target,operation]), mobileGroups.map(group=>[group.source,group.target])]);
   const geometry = JSON.stringify(allNodes.map(node=>{const r=rectangles.get(node);return [node.dataset.id,r.x,r.y,r.width,r.height];}));
   const now = performance.now(), reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   let moving = false;
@@ -157,7 +157,7 @@ function positionConnectionPorts() {
       const port=node.querySelector('.connection-port.'+operation);
       if(!port)continue;
       const linked=new Set(chatLinks.filter(value=>operation==='console'?value.operation==='console'&&(value.source===node.dataset.id||value.target===node.dataset.id):operation==='sync'?value.operation==='sync'&&(value.source===node.dataset.id||value.target===node.dataset.id):value.operation!=='sync'&&value.operation!=='console'&&(operation==='send'?value.source===node.dataset.id:value.target===node.dataset.id)).map(value=>value.source===node.dataset.id?value.target:value.source));
-      if(operation==='console'&&node.dataset.id==='master')for(const phone of data.mobile_devices||[])linked.add(phone.id);
+      if(operation==='console')for(const group of mobileGroups)if(group.source===node.dataset.id)linked.add(group.target);
       const targets=peers.filter(peer=>linked.has(peer.dataset.id)).map(peer=>{const r=rectangles.get(peer);return {x:r.left+r.width/2,y:r.top+r.height/2};});
       channels.push({index,operation,port,targets});
     }
@@ -225,8 +225,9 @@ document.addEventListener('visibilitychange', () => {
 
 function renderLinkNow(force = false) {
   if (drawingMap) return;
-  positionConnectionPorts();
-  renderMobileLinks();
+  const mobileGroups=mobileAccessGroups();
+  positionConnectionPorts(mobileGroups);
+  renderMobileLinks(mobileGroups);
   if (document.querySelector('.link-badge[data-dragging="true"]')) return;
   if (!force && document.querySelector(".link-badge:hover, .link-badge:focus-within")) return;
   const layers = new Map([...document.querySelectorAll(".chat-link")].map(node => [node.dataset.renderKey, node]));
@@ -975,10 +976,35 @@ function mobileLinkCurve(from, to, base, radius = 0, fromPort = null, toPort = n
   return `M${a.x - base.left} ${a.y - base.top}C${a.x + a.nx * reach - base.left} ${a.y + a.ny * reach - base.top} ${b.x + b.nx * reach - base.left} ${b.y + b.ny * reach - base.top} ${b.x - base.left} ${b.y - base.top}`;
 }
 
-function renderMobileLinks() {
+function mobileAccessGroups() {
+  const groups = [];
+  const deleted = new Set(data.deleted_chats || []);
+  const computers = new Set(data.devices.map(device=>device.id));
+  const catalog = new Map(chatLinks.map(link=>[link.entry.id,link.entry]));
+  for (const chat of data.chats) catalog.set(chat.id,chat);
+  for (const phone of data.mobile_devices || []) {
+    const entries = (phone.chat_ids || []).filter(id=>!deleted.has(id)).map(id=>catalog.get(id) || {id,name:id});
+    groups.push({...phone,source:master.id,target:phone.id,entries});
+    const authorized = new Map(entries.map(entry=>[entry.id,entry]));
+    const standby = new Map();
+    for (const connection of chatLinks) {
+      if (connection.operation !== 'sync' || !authorized.has(connection.entry.id)) continue;
+      const proofs = connection.flow?.proofs;
+      if (!proofs?.source?.sha256 || proofs.source.sha256 !== proofs.target?.sha256) continue;
+      for (const source of [connection.source,connection.target]) {
+        if (!computers.has(source)) continue;
+        if (!standby.has(source)) standby.set(source,{id:phone.id+'-'+source,name:phone.name,source,target:phone.id,active:false,entries:[]});
+        const group = standby.get(source);
+        if (!group.entries.some(entry=>entry.id===connection.entry.id)) group.entries.push(authorized.get(connection.entry.id));
+      }
+    }
+    groups.push(...standby.values());
+  }
+  return groups;
+}
+
+function renderMobileLinks(groups) {
   let svg = document.querySelector('#mobile-links');
-  const groups = (data.mobile_devices || []).map(phone => ({...phone, source:'master', target:phone.id,
-    entries:(phone.chat_ids || []).filter(id=>!(data.deleted_chats || []).includes(id)).map(id => data.chats.find(chat=>chat.id===id) || {id,name:id})}));
   for (const connection of chatLinks.filter(link=>link.operation==='console' && !(data.deleted_chats || []).includes(link.entry.id))) {
     const id = 'console-' + connection.source + '-' + connection.target;
     let group = groups.find(group=>group.id===id);
@@ -986,8 +1012,7 @@ function renderMobileLinks() {
     group.entries.push(connection.entry);
   }
   const nodes=new Map([...document.querySelectorAll('.map-node')].map(node=>[node.dataset.id,node]));
-  const masterNode=nodes.get('master');
-  if (!groups.length || !masterNode) { svg?.remove(); document.querySelectorAll('.access-chat').forEach(node=>{node.accessPanel?.remove();node.remove();}); return; }
+  if (!groups.length) { svg?.remove(); document.querySelectorAll('.access-chat').forEach(node=>{node.accessPanel?.remove();node.remove();}); return; }
   if (!svg) {
     svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.id = 'mobile-links'; svg.setAttribute('aria-hidden', 'true');
@@ -995,7 +1020,6 @@ function renderMobileLinks() {
     $('#nodes').prepend(svg);
   }
   const base = $('#nodes').getBoundingClientRect();
-  const radius = parseFloat(getComputedStyle(masterNode).borderTopLeftRadius) || 0;
   const keep = new Set();
   const badges = new Set();
   const markers=new Map([...document.querySelectorAll('.access-chat')].map(marker=>[marker.dataset.accessKey,marker]));
@@ -1015,6 +1039,7 @@ function renderMobileLinks() {
       path.setAttribute('marker-end','url(#' + marker.id + ')'); svg.append(path);arrows.set(device.id,marker);
     }
     path.dataset.source=device.source; path.dataset.target=device.target;
+    const radius = parseFloat(getComputedStyle(owner).borderTopLeftRadius) || 0;
     const from=owner.getBoundingClientRect(),to=node.getBoundingClientRect(),ports=[owner.querySelector('.connection-port.console'),node.querySelector('.connection-port.console')];
     const geometry=JSON.stringify([base.x,base.y,radius,...[from,to].map(r=>[r.x,r.y,r.width,r.height]),...ports.map(port=>{const r=port?.getBoundingClientRect();return r?[r.x,r.y,r.width,r.height,port.portNormal]:null;})]);
     if(path.dataset.geometry!==geometry){path.accessCurve=mobileLinkCurve(from,to,base,radius,...ports);path.setAttribute('d',path.accessCurve);path.dataset.geometry=geometry;}
