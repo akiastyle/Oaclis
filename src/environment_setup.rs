@@ -1,4 +1,4 @@
-// environment_setup.rs v1.20.272
+// environment_setup.rs v1.20.278
 //! Read-only environment identity, path policy and dependency fingerprints.
 use crate::{environment::Fingerprint,invalid,paths::validate_absolute};
 use serde_json::{Value,json};
@@ -37,7 +37,7 @@ pub(crate) fn project(path:&Path)->bool {
         || home().is_ok_and(|h|path==h) || path.parent()==Some(Path::new("/home")) {return false;}
     if ["/etc","/proc","/sys","/dev","/run","/usr","/bin","/lib","/boot"].iter().any(|p|path.starts_with(p)) {return false;}
     if path.components().any(|p|[".ssh",".codex",".agents",".config",".cache",".local",".git",".aws",".npm",".nvm",".cargo",".rustup",".venv","venv","node_modules","target","site-packages","__pycache__"].iter().any(|n|p.as_os_str()==*n)) {return false;}
-    path.is_dir()
+    fs::read_dir(path).is_ok() && path.join(".").metadata().is_ok()
 }
 pub(crate) fn minimal(mut paths:Vec<PathBuf>)->Vec<PathBuf> {paths.sort();paths.dedup();let all=paths.clone();paths.retain(|p|!all.iter().any(|a|a!=p && p.starts_with(a)));paths}
 pub(crate) fn walk(root:&Path,limit:usize,include:impl Fn(&Path)->bool)->io::Result<Vec<PathBuf>> {
@@ -52,9 +52,9 @@ pub(crate) fn walk(root:&Path,limit:usize,include:impl Fn(&Path)->bool)->io::Res
 }
 pub(crate) fn fingerprint(path:&Path)->io::Result<Fingerprint> {
     validate_absolute(path)?;
-    if !unlinked(path){return Err(invalid("Manifest dipendenze non regolare"));}
+    if !unlinked(path){return Err(invalid(format!("Manifest dipendenze non regolare: {}",path.display())));}
     let metadata=match path.metadata(){Ok(m)=>Some(m),Err(e) if e.kind()==io::ErrorKind::NotFound=>None,Err(e)=>return Err(e)};
-    if metadata.as_ref().is_some_and(|m|!m.is_file()){return Err(invalid("Manifest dipendenze non regolare"));}
+    if metadata.as_ref().is_some_and(|m|!m.is_file()){return Err(invalid(format!("Manifest dipendenze non regolare: {}",path.display())));}
     Ok(Fingerprint{path:path.into(),bytes:metadata.as_ref().map(|m|m.len()),modified_ns:metadata.as_ref().map(|m|(m.mtime() as i128*1_000_000_000+m.mtime_nsec() as i128).to_string())})
 }
 pub(crate) fn fresh(items:&[Fingerprint])->io::Result<bool> {

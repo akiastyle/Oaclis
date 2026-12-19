@@ -1,4 +1,4 @@
-// environment_analysis.rs v1.29.495
+// environment_analysis.rs v1.29.499
 //! Read evidence and ask an isolated Codex to select observed paths only.
 use crate::{environment::{Manifest,Fingerprint},environment_setup as setup,invalid};
 use regex::Regex;
@@ -129,13 +129,13 @@ fn watched(evidence:&Value)->Vec<PathBuf>{
 }
 pub(crate) fn analyze(path:&Path,chat:&str)->io::Result<Manifest>{
     let mut evidence=collect(path,chat)?;normalize(&mut evidence);
-    let snapshots=watched(&evidence).into_iter().map(|p|setup::fingerprint(&p).map(|f|(p,f))).collect::<io::Result<BTreeMap<_,_>>>()?;
+    let snapshots=watched(&evidence).into_iter().map(|p|{let snapshot=setup::fingerprint(&p);(p,snapshot)}).collect::<BTreeMap<_,_>>();
     let answer=select(&evidence)?;let chosen=setup::minimal(answer["paths"].as_array().unwrap().iter().map(|p|PathBuf::from(p.as_str().unwrap())).collect());
     let mut selected=evidence.clone();selected["projects"].as_array_mut().unwrap().retain(|p|chosen.contains(&PathBuf::from(p["path"].as_str().unwrap())));
     selected["plugins"].as_array_mut().unwrap().retain(|p|answer["plugins"].as_array().unwrap().contains(&p["path"]));
     selected["configs"].as_array_mut().unwrap().retain(|c|c["projects"].as_array().unwrap().iter().any(|p|chosen.contains(&PathBuf::from(p.as_str().unwrap()))));
     let mut pkgs=BTreeSet::new();for p in selected["projects"].as_array().unwrap(){pkgs.extend(p["packages"].as_array().unwrap().iter().filter_map(Value::as_str).map(str::to_owned));}for c in selected["configs"].as_array().unwrap(){pkgs.insert(c["service"].as_str().unwrap().into());}
-    let mut fingerprints=Vec::<Fingerprint>::new();for path in watched(&selected){let current=setup::fingerprint(&path)?;let previous=snapshots.get(&path).ok_or_else(||invalid("Dipendenza non osservata"))?;if current.bytes!=previous.bytes || current.modified_ns!=previous.modified_ns{return Err(invalid("Dipendenze aggiornate durante l'analisi: riprovare"));}fingerprints.push(current);}
+    let mut fingerprints=Vec::<Fingerprint>::new();for path in watched(&selected){let current=setup::fingerprint(&path)?;let previous=snapshots.get(&path).ok_or_else(||invalid("Dipendenza non osservata"))?.as_ref().map_err(|error|io::Error::other(error.to_string()))?;if current.bytes!=previous.bytes || current.modified_ns!=previous.modified_ns{return Err(invalid("Dipendenze aggiornate durante l'analisi: riprovare"));}fingerprints.push(current);}
     let result=json!({"home":evidence["home"],"codex_root":evidence["codex_root"],"paths":chosen,"packages":pkgs,"configs":selected["configs"],"plugins":selected["plugins"],"fingerprints":fingerprints,"apps":pkgs,"uncertainties":[],"path_notes":[],"app_notes":[],"read_notes":evidence["read_notes"]});
     let manifest:Manifest=serde_json::from_value(result).map_err(io::Error::other)?;manifest.validate()?;Ok(manifest)
 }
