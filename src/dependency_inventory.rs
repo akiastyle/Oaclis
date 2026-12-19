@@ -1,4 +1,4 @@
-// dependency_inventory.rs v1.29.341
+// dependency_inventory.rs v1.29.347
 //! Inspect source files and installed metadata without importing project code.
 use crate::{environment_setup as setup,invalid};
 use regex::Regex;
@@ -37,8 +37,8 @@ impl Visitor for PythonSource{
 }
 fn python_source(text:&str)->Option<PythonSource>{let tree=ast::Suite::parse(text,"<inventory>").ok()?;let mut result=PythonSource::default();for node in tree{result.visit_stmt(node);}Some(result)}
 #[derive(Default)]
-struct PythonMetadata{versions:BTreeMap<String,(String,String)>,modules:BTreeMap<String,(String,String)>,paths:Vec<PathBuf>,stdlib:BTreeSet<String>}
-fn metadata(roots:&[PathBuf])->io::Result<PythonMetadata>{
+pub(crate) struct PythonMetadata{versions:BTreeMap<String,(String,String)>,modules:BTreeMap<String,(String,String)>,paths:Vec<PathBuf>,stdlib:BTreeSet<String>}
+pub(crate) fn metadata(roots:&[PathBuf])->io::Result<PythonMetadata>{
     let mut result=PythonMetadata::default();let home=setup::home()?;let mut stdlib=Vec::new();
     for base in [PathBuf::from("/usr/lib"),PathBuf::from("/usr/local/lib"),home.join(".local/lib")]{for path in setup::entries(&base)?{if path.file_name().is_some_and(|n|n.to_string_lossy().starts_with("python3")) && path.is_dir(){stdlib.push(path.clone());result.paths.extend([path.join("site-packages"),path.join("dist-packages")]);}}}
     result.paths.push("/usr/lib/python3/dist-packages".into());
@@ -62,7 +62,7 @@ fn builtin(name:&str,py:&PythonMetadata)->bool{
     ["sys","builtins","_thread","_io","_abc","_ast","_imp","_warnings","_weakref","marshal","posix","nt","time","gc","itertools","atexit","errno","pwd","grp","math"].contains(&name)
         || py.stdlib.contains(name)
 }
-fn python_version(name:&str,module:&str,py:&PythonMetadata)->io::Result<Option<String>>{
+pub(crate) fn python_version(name:&str,module:&str,py:&PythonMetadata)->io::Result<Option<String>>{
     if !library(name,false) || !identifier(module){return Err(invalid("Libreria Python non valida"));}
     if let Some((_,version))=py.versions.get(&name.to_lowercase().replace('_',"-")){return Ok(Some(version.clone()));}
     for base in &py.paths{

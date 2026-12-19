@@ -1,4 +1,4 @@
-// app_install.rs v1.35.939
+// app_install.rs v1.35.963
 //! Install the dependencies described by an explicitly transferred environment definition.
 use crate::{environment_setup as setup, invalid};
 use serde_json::{Value,json};
@@ -33,7 +33,8 @@ fn validate(definition: &Value) -> io::Result<Vec<Value>> {
     for item in &requirements {
         let name=item["name"].as_str().ok_or_else(||invalid("Nome dipendenza mancante"))?;
         match item["kind"].as_str() {
-            Some("command") if matches!(name,"node"|"npm") && item["version"].as_str().is_some_and(numeric)=>{},
+            Some("command") if matches!(name,"node"|"npm"|"python3") && item["version"].as_str().is_some_and(numeric)=>{},
+            Some("python") if package_name(name) && item["version"].as_str().is_some_and(|v|!v.is_empty()) && item["module"].is_string()=>{},
             Some("node") if package_name(name) && item["version"].as_str().is_some_and(numeric)=> {
                 let evidence=Path::new(item["evidence"].as_str().ok_or_else(||invalid("Manifest Node mancante"))?);
                 crate::paths::validate_absolute(evidence)?;
@@ -50,7 +51,7 @@ fn validate(definition: &Value) -> io::Result<Vec<Value>> {
 fn command_version(path: &Path, node_bin: Option<&Path>) -> io::Result<String> {
     let mut command=Command::new(path);command.arg("--version");
     if let Some(bin)=node_bin {command.env("PATH",format!("{}:{}",bin.display(),std::env::var("PATH").unwrap_or_default()));}
-    Ok(crate::app_update::run(&mut command,Duration::from_secs(15))?.trim().trim_start_matches('v').to_owned())
+    Ok(crate::app_update::run(&mut command,Duration::from_secs(15))?.trim().trim_start_matches("Python ").trim_start_matches('v').to_owned())
 }
 pub(crate) fn paths_status(value: &Value) -> io::Result<Value> {
     let id=value["id"].as_str().filter(|id|id.len()<=240 && crate::devices::identifier(id)).ok_or_else(||invalid("Identificativo ambiente non valido"))?;
@@ -90,6 +91,10 @@ fn install(definition: &Value, home: &Path, notify: &mut impl FnMut(Value)) -> i
     emit(notify,0,definition["requirements"].as_array().map_or(0,Vec::len),"APP INSTALL START".into());
     let requirements=validate(definition)?;
     let total=requirements.len();let mut done=0;let mut bin=None::<PathBuf>;let mut projects=BTreeSet::new();let mut results=Vec::new();
+    let python = if requirements.iter().any(|r| r["kind"]=="python") {
+        let roots: Vec<PathBuf> = serde_json::from_value(definition["paths"].clone())?;
+        Some(crate::dependency_inventory::metadata(&roots)?)
+    } else { None };
     for item in &requirements {
         let name=item["name"].as_str().unwrap();let version=item["version"].as_str().unwrap_or("");
         emit(notify,done,total,format!("APP CHECK {name} {version}"));
@@ -106,6 +111,14 @@ fn install(definition: &Value, home: &Path, notify: &mut impl FnMut(Value)) -> i
                 };
                 if command_version(&selected,None)?!=version {return Err(invalid("Verifica Node.js non riuscita"));}
                 bin=selected.parent().map(Path::to_owned);
+            },
+            "command" if name=="python3"=> {
+                let path=setup::find(name)?.ok_or_else(||invalid("Python 3 non disponibile"))?;
+                if command_version(&path,None)?!=version {return Err(invalid(format!("Python 3 {version} non disponibile")));}
+            },
+            "python"=> {
+                let actual=crate::dependency_inventory::python_version(name,item["module"].as_str().unwrap(),python.as_ref().unwrap())?;
+                if actual.as_deref()!=Some(version) {return Err(invalid(format!("Libreria Python {name} {version} non disponibile")));}
             },
             "command"=> {
                 let node_bin=bin.as_ref().ok_or_else(||invalid("Node.js non pronto"))?;let npm=node_bin.join("npm");
@@ -200,6 +213,13 @@ printf '{"version":"1.2.3"}' > node_modules/test-library/package.json
         assert!(validate(&invalid).is_err());
         invalid=definition.clone();invalid["requirements"][0]["evidence"]=json!(project.join("../elsewhere/package.json"));assert!(validate(&invalid).is_err());
         invalid=definition.clone();invalid["requirements"][0]["kind"]=json!("python");assert!(validate(&invalid).is_err());
+        let metadata=project.join(".venv/lib/python3.12/site-packages/oaclis_fixture_model-1.2.3.dist-info");
+        fs::create_dir_all(&metadata).unwrap();
+        fs::write(metadata.join("METADATA"),"Name: oaclis-fixture-model\nVersion: 1.2.3\n").unwrap();
+        let mut python=json!({"paths":[project],"requirements":[{"kind":"python","name":"oaclis-fixture-model","module":"oaclis_fixture_model","version":"1.2.3"}]});
+        assert_eq!(install(&python,&home,&mut |_|{}).unwrap()["status"],"completed");
+        python["requirements"][0]["version"]=json!("2.0.0");
+        assert!(install(&python,&home,&mut |_|{}).is_err());
         fs::remove_dir_all(home).unwrap();
     }
 }
