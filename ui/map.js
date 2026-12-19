@@ -1,4 +1,4 @@
-// map.js v4.136.3615
+// map.js v4.136.3617
 "use strict";
 // Shared controller state and API helpers are defined in app.js.
 
@@ -764,7 +764,7 @@ function renderMap(animate = false) {
         if (local) port.title = operation === "send" ? OaclisSettings.text("Invia a un dispositivo") : operation === "receive" ? OaclisSettings.text("Ricevi da un dispositivo") : label;
         const peer = () => !local ? "master" :
           sourceId && sourceId !== "master" ? sourceId : data.devices.length === 1 ? data.devices[0].id : null;
-        const origin = () => operation === "receive" || operation === "console" ? peer() : device.id;
+        const origin = () => operation === "receive" ? peer() : device.id;
         const target = id => id === device.id ? peer() || undefined : device.id;
         const transferOperation = operation === "receive" ? "send" : operation;
         const accepts = id => acceptsChatDrop(id, device.id, operation);
