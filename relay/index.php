@@ -1,5 +1,5 @@
 <?php
-// index.php v2.11.1009
+// index.php v2.11.1011
 declare(strict_types=1);
 const ORIGIN = 'https://oaclis.krprojects.it';
 const PRIVATE_DIR = __DIR__ . '/../../.ac6d0ce49a137e5490ba0324';
@@ -356,7 +356,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $result=['request_id'=>$id];
             break;
         case 'console-exchange':
-            if (!$isAdmin&&!$isBackup) respond([],403);
+            if ((!$isAdmin&&!$isBackup)||($isAdmin&&$host!=='master')) respond([],403);
             $host=$isAdmin?'master':$host;
             $owner=mobileGateway($state,$host,$input,time());
             if ($owner!==$host) {

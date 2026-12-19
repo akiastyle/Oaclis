@@ -1,4 +1,4 @@
-// mobile_auth.rs v1.56.845
+// mobile_auth.rs v1.56.849
 //! Local mobile authority: QR-bound keys, chat grants and signed, non-replayable requests.
 use crate::invalid;
 use ring::{hmac, rand::{SecureRandom, SystemRandom}, signature};
@@ -51,7 +51,7 @@ pub(crate) fn at(config:&Path)->io::Result<Arc<Store>> {
     let config=config.canonicalize()?;
     let mut stores=STORES.get_or_init(Default::default).lock().unwrap();
     if let Some(store)=stores.get(&config){return Ok(store.clone());}
-    let file=if config.join("mobile-relay.json").is_file(){config.join("mobile-relay.json")}else{config.join("mobile-backup.json")};
+    let file=if std::fs::read_to_string(config.join("role")).unwrap_or_default().trim()=="client"{config.join("mobile-backup.json")}else{config.join("mobile-relay.json")};
     let settings:Settings=serde_json::from_reader(std::io::BufReader::new(crate::open_regular(&file)?.0)).map_err(|_|invalid("Collegamento mobile da configurare"))?;
     unhex(&settings.admin_key,32)?;
     let store=Arc::new(Store{file,settings:RwLock::new(Arc::new(settings)),writer:Mutex::new(()),epoch:random()?,seen:Mutex::new(BTreeMap::new()),last_time:AtomicU64::new(now())});
@@ -87,7 +87,7 @@ pub(crate) fn backup_payload(config:&Path,peer:&str)->io::Result<Option<Value>> 
     Ok(Some(json!(Settings{admin_key:token,authorization})))
 }
 pub(crate) fn provision_backup(config:&Path,value:&Value)->io::Result<()> {
-    if config.join("mobile-relay.json").is_file() || std::fs::read_to_string(config.join("role")).unwrap_or_default().trim()!="client"{return Ok(());}
+    if std::fs::read_to_string(config.join("role")).unwrap_or_default().trim()!="client"{return Ok(());}
     let mut next:Settings=serde_json::from_value(value.clone())?;unhex(&next.admin_key,32)?;next.authorization.invitations.clear();
     for (id,phone) in &next.authorization.phones {unhex(id,32)?;unhex(&phone.public_key,65)?;if phone.chats.iter().any(|id|!crate::devices::identifier(id)){return Err(invalid("Autorizzazione mobile non valida"));}}
     let config=config.canonicalize()?;
