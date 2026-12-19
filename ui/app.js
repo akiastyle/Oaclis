@@ -1,4 +1,4 @@
-// app.js v4.171.3417
+// app.js v4.172.3469
 "use strict";
 OaclisSettings.translate(document.body);
 let consoleWindow=null;
@@ -221,13 +221,26 @@ async function api(path, value) {
     throw error;
   }
 }
+let noticeSequence = 0;
+function clearNotice(sequence = noticeSequence) {
+  if (sequence !== noticeSequence) return;
+  const element = $("#notice");
+  element.hidden = true;
+  element.textContent = "";
+  element.removeAttribute("data-pending");
+}
 function notice(text, pending=false) {
   const element=$("#notice");
   element.textContent=OaclisSettings.text(text);
   element.toggleAttribute('data-pending',pending);
   element.dataset.noticeCycle=element.dataset.noticeCycle==='a'?'b':'a';
   element.hidden=false;
+  return ++noticeSequence;
 }
+$("#notice").addEventListener("animationend", event => {
+  if (event.target !== $("#notice") || event.target.hasAttribute("data-pending")) return;
+  if (event.animationName === (event.target.dataset.noticeCycle === "b" ? "notice-lifetime-repeat" : "notice-lifetime")) clearNotice();
+});
 function guard(fn) {
   return async (...args) => {
     try {
@@ -341,11 +354,11 @@ $('#jobs-monitor').onclick=()=>OaclisJobs.open($('#jobs-monitor'));
 $("#edit-device").onclick = () => editDevice(data.devices.find(d => d.id === sourceId), $("#edit-device"));
 const lastConnection = {};
 let statusRevisions = {};
-let notifiedOperationErrors = new Map();
+let notifiedOperationErrors = null;
 const pendingDeviceUpdates = new Map();
 let lastUpdateNotice = "";
 function notifyDeviceUpdates(force = false) {
-  const active = [], completed = [];
+  let active = "", completed = "";
   for (const device of data.devices) {
     const runtime = data.device_runtime?.[device.id];
     const target = runtime?.update_target || pendingDeviceUpdates.get(device.id) ||
@@ -357,61 +370,50 @@ function notifyDeviceUpdates(force = false) {
     }
     if (runtime?.available !== false && runtime?.build?.revision === target && runtime?.update?.status !== "running") {
       pendingDeviceUpdates.delete(device.id);
-      completed.push(device.name + " · " + OaclisSettings.text("Aggiornamento completato e verificato"));
+      completed = device.name + " · " + OaclisSettings.text("Aggiornamento completato e verificato");
       continue;
     }
     pendingDeviceUpdates.set(device.id, target);
     const phase = !runtime || runtime.available === false
       ? "In attesa del dispositivo"
       : runtime.update?.phase || "Verifica installazione";
-    active.push(device.name + " · " + OaclisSettings.text("Aggiornamento Oaclis in corso") + "\n" + OaclisSettings.text(phase));
+    active = device.name + " · " + OaclisSettings.text("Aggiornamento Oaclis in corso") + "\n" + OaclisSettings.text(phase);
   }
   const toast = $("#notice");
   const ownsToast = toast.hasAttribute("data-pending") && toast.textContent === lastUpdateNotice;
-  if (completed.length) {
+  if (completed) {
     lastUpdateNotice = "";
-    notice(completed.join("\n"));
-  } else if (active.length) {
-    const message = active.join("\n\n");
+    notice(completed);
+  } else if (active) {
+    const message = active;
     if (ownsToast && message === lastUpdateNotice) return;
     if (force || ownsToast || toast.hidden || getComputedStyle(toast).visibility === "hidden") {
       notice(message, true);
       lastUpdateNotice = toast.textContent;
     }
   } else if (ownsToast) {
-    toast.hidden = true;
-    toast.removeAttribute("data-pending");
+    clearNotice();
     lastUpdateNotice = "";
   }
 }
 function notifyOperationErrors() {
-  const current = new Map(), messages = new Set(), linked = new Set();
+  const current = new Map();
+  let message = "";
   const report = (key, title, error) => {
     if (!error) return;
     current.set(key,error);
-    if (notifiedOperationErrors.get(key) !== error) messages.add(title + "\n" + OaclisSettings.text(error));
+    if (notifiedOperationErrors && notifiedOperationErrors.get(key) !== error) message = title + "\n" + OaclisSettings.text(error);
   };
   for (const connection of chatLinks) {
     const flow = connection.flow, key = JSON.stringify([connection.entry.id, connection.source, connection.target, flow?.generation]);
     if (connection.operation === "console") continue;
-    const origin = flow?.newer === "target" ? connection.target : connection.source;
-    linked.add(origin + ":" + connection.entry.id);
     if (flow?.phase === "checking") {
-      if (notifiedOperationErrors.has(key)) current.set(key, notifiedOperationErrors.get(key));
+      if (notifiedOperationErrors?.has(key)) current.set(key, notifiedOperationErrors.get(key));
       continue;
     }
     if (!["failed", "waiting", "waiting_inventory", "conflict"].includes(flow?.phase)) continue;
     if (flow.error === "In attesa del check locale dei moduli attivi sulla sorgente") continue;
     report(key, chatLabel(connection.entry) + " · " + OaclisSettings.text("Sincronizzazione interrotta"), flow.error);
-  }
-  for (const [category, records] of Object.entries({analyses:data.analyses, paths:data.preparations, apps:data.app_checks})) {
-    for (const [key, record] of Object.entries(records || {})) {
-      if (linked.has(key) || !["failed","partial"].includes(record.status)) continue;
-      const id = key.slice(key.indexOf(":")+1), entry = data.chats.find(chat=>chat.id===id);
-      if (!entry) continue;
-      const details = record.error || (record.paths || []).filter(item=>item.error).map(item=>item.path + ": " + item.error).join(" · ");
-      report(category + ":" + key, chatLabel(entry) + " · " + OaclisSettings.text("Operazione non riuscita"), details);
-    }
   }
   for (const [id,runtime] of Object.entries(data.device_runtime || {})) {
     if (runtime.update?.status === "failed") {
@@ -423,7 +425,7 @@ function notifyOperationErrors() {
     report("job:"+data.job.chat_id, (data.job.title || "Oaclis") + " · " + OaclisSettings.text("Sincronizzazione interrotta"), data.job.message);
   }
   notifiedOperationErrors = current;
-  if (messages.size) notice([...messages].join("\n\n"));
+  if (message) notice(message);
 }
 
 async function poll() {

@@ -1,4 +1,4 @@
-// panels.js v3.144.2974
+// panels.js v3.144.2990
 "use strict";
 // Shared controller state and API helpers are defined in app.js.
 
@@ -174,13 +174,16 @@ function renderScopeDetails(panel, entry) {
     return path + (Number.isFinite(size?.bytes) ? " · " + (size.bytes / 1048576).toLocaleString("it-IT", { maximumFractionDigits: 2 }) + " MB" : size?.error ? OaclisSettings.text(" · Dimensione non disponibile: ") + size.error : "");
   });
   write("paths", paths, OaclisSettings.text("Nessun percorso individuato"));
-  if (panel.manualRefresh?.apps && data.app_checks?.[origin + ":" + entry.id]?.status !== "pending") panel.manualRefresh.apps = false;
-  changed = updateScopeText(panel.querySelector('[data-detail="apps"]'), panel.manualRefresh?.apps ? [OaclisSettings.text("Rilevamento requisiti in corso…")] : appCheckLines(data.app_checks?.[origin + ":" + entry.id])) || changed;
+  changed = updateScopeText(panel.querySelector('[data-detail="apps"]'), appCheckLines(data.app_checks?.[origin + ":" + entry.id])) || changed;
   for (const scope of ["chat", "paths", "apps"]) {
     const row = panel.querySelector('[data-detail="' + scope + '"]').parentElement;
     const refresh = row.querySelector('[data-refresh]');
     const pending = scope === 'apps' ? data.app_checks?.[origin + ":" + entry.id]?.status === 'pending' : scope === 'paths' && result.status === 'pending';
-    if (panel.manualRefresh?.[scope] && !pending) panel.manualRefresh[scope] = false;
+    if (panel.manualRefresh?.[scope] && !pending) {
+      panel.manualRefresh[scope] = false;
+      const error = scope === "apps" ? data.app_checks?.[origin + ":" + entry.id]?.error : result.error || preparation?.paths?.find(item => item.error)?.error;
+      if (error) notice(chatLabel(entry) + " · " + OaclisSettings.text("Operazione non riuscita") + "\n" + error.split("\n")[0]);
+    }
     if (refresh&&refresh.disabled!==pending) refresh.disabled = pending;
     let indicator=row.querySelector('.operation-indicator');
     if(!indicator){indicator=activityIndicator(entry,origin,scope);row.append(indicator);}
@@ -522,7 +525,7 @@ function editChat(entry, anchor, origin = sourceId || "master", connection = nul
         const result = await api(scope === 'apps' ? "app-check" : "analyze", { source_device_id: origin, chat_id: entry.id, force: true });
         const collection = scope === 'apps' ? 'app_checks' : 'analyses';
         data[collection] ??= {}; data[collection][origin + ":" + entry.id] = result;
-        panel.manualRefresh ??= {}; panel.manualRefresh[scope] = result.status === 'pending';
+        panel.manualRefresh ??= {}; panel.manualRefresh[scope] = true;
         renderScopeDetails(panel, panel.scopeEntry);
       }
     } finally { if (!panel.manualRefresh?.[scope]) button.disabled = false; }
@@ -883,10 +886,11 @@ function openNewChat(anchor){
   panel.querySelector('.popover-close').onclick=()=>closeChatEditor(panel);
   panel.querySelector('form').onsubmit=guard(async event=>{
     event.preventDefault();const form=event.target,button=form.querySelector('.primary');if(button.disabled)return;button.disabled=true;
+    let creationNotice;
     try{
       const value=Object.fromEntries(new FormData(form));
       const payload={device_id:device,chat_id:parent,text:value.label.trim(),engine:value.engine,model:value.model.trim(),icon:value.icon,color:value.color,cwd:value.cwd.trim(),access:value.console_access};
-      panel.hidePopover();notice('Creazione chat in corso…',true);
+      panel.hidePopover();creationNotice=notice('Creazione chat in corso…',true);
       let result=await api('chat/create',payload);
       if(result.directory_exists){
         if(!window.confirm(OaclisSettings.text('La cartella esiste già:')+'\n'+result.directory_exists+'\n\n'+OaclisSettings.text('Creare la chat usando questa cartella?')))return;
@@ -898,7 +902,7 @@ function openNewChat(anchor){
       closeChatEditor(panel);openChatTerminal({entry},anchor,device);
     }finally{
       button.disabled=false;
-      if($('#notice').hasAttribute('data-pending')){$('#notice').hidden=true;$('#notice').removeAttribute('data-pending');}
+      if(creationNotice!==undefined)clearNotice(creationNotice);
       if(panel.isConnected){panel.showPopover();positionContext(panel,anchor);}
     }
   });
