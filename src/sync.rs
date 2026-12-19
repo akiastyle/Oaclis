@@ -1,4 +1,4 @@
-// sync.rs v1.7.314
+// sync.rs v1.7.322
 use crate::{
     chat::Chat,
     check_unchanged,
@@ -164,22 +164,22 @@ pub fn synchronize_with_direction(
     let outcome = match local_receipt.as_ref() {
         None if peer.is_some() && previous.is_none() => {
             if kind == Kind::Chat {
-                Chat::read(&downloaded.path)?;
+                Chat::read_for_transfer(&downloaded.path)?;
             }
             Outcome::Received
         }
         None => Outcome::Conflict,
         Some(_) if kind == Kind::Chat && identical => {
-            Chat::read(&snapshot.path)?;
+            Chat::read_for_transfer(&snapshot.path)?;
             Outcome::Identical
         }
         Some(receipt) if kind == Kind::File => {
             file_direction(receipt, peer_receipt, previous.as_ref().map(|p| &p.common), direction)
         }
         Some(_) => {
-            let local_chat = Chat::read(&snapshot.path)?;
+            let local_chat = Chat::read_for_transfer(&snapshot.path)?;
             let remote_chat = if peer.is_some() {
-                Some(Chat::read(&downloaded.path)?)
+                Some(Chat::read_for_transfer(&downloaded.path)?)
             } else {
                 None
             };

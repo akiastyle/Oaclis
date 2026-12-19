@@ -1,4 +1,4 @@
-// transfer_job.rs v2.30.1691
+// transfer_job.rs v2.30.1693
 //! Executes an authorized transfer; independent of routes and scheduling.
 use crate::{catalog::{local as catalog,remote as remote_catalog},devices,environment,invalid,rules};
 use serde_json::{Value,json};
@@ -321,7 +321,7 @@ pub(crate) fn start(v: Value, codex: &Path, config: &Path, job: &Arc<Mutex<Value
                         json!(outcome),
                     );
                 }
-                crate::chat::Chat::read(source)?;
+                crate::chat::Chat::read_for_transfer(source)?;
                 rules::ensure_remote(
                     &device,
                     remote

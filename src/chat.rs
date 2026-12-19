@@ -1,4 +1,4 @@
-// chat.rs v1.8.177
+// chat.rs v1.11.220
 use crate::{check_unchanged, invalid, open_regular};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -29,9 +29,17 @@ pub(crate) fn event_time(record: &Value) -> Option<String> {
 
 impl Chat {
     pub fn read(path: impl AsRef<Path>) -> io::Result<Self> {
-        let (file, metadata) = open_regular(path.as_ref())?;
+        Self::read_archive(path.as_ref(), false)
+    }
+
+    pub(crate) fn read_for_transfer(path: impl AsRef<Path>) -> io::Result<Self> {
+        Self::read_archive(path.as_ref(), true)
+    }
+
+    fn read_archive(path: &Path, tolerate_history: bool) -> io::Result<Self> {
+        let (file, metadata) = open_regular(path)?;
         let mut reader = BufReader::new(file);
-        let chat = Self::parse(&mut reader)?;
+        let chat = Self::parse(&mut reader, tolerate_history)?;
         check_unchanged(reader.get_ref(), &metadata)?;
         Ok(chat)
     }
@@ -40,7 +48,7 @@ impl Chat {
         self.records.len()
     }
 
-    fn parse(reader: &mut impl BufRead) -> io::Result<Self> {
+    fn parse(reader: &mut impl BufRead, tolerate_history: bool) -> io::Result<Self> {
         let mut chat = Self {
             id: String::new(),
             history_mode: "legacy".into(),
@@ -66,6 +74,18 @@ impl Chat {
                 return Err(invalid(format!(
                     "Record {number} incompleto o troppo grande"
                 )));
+            }
+            if tolerate_history && number > 1 {
+                // Compare the original bytes; timestamps are optional for direction selection.
+                if let Ok(record) = serde_json::from_slice::<Value>(&line) {
+                    if let Some(time) = event_time(&record) {
+                        if chat.activity.as_ref().is_none_or(|previous| time > *previous) {
+                            chat.activity = Some(time);
+                        }
+                    }
+                }
+                chat.records.push(Sha256::digest(&line).into());
+                continue;
             }
             let record: Value = serde_json::from_slice(&line)
                 .map_err(|_| invalid(format!("JSON non valido al record {number}")))?;
@@ -130,7 +150,7 @@ pub(crate) fn proof(path: &Path, id: &str, prefix_bytes: u64) -> io::Result<Valu
     use std::time::UNIX_EPOCH;
     let(file,metadata)=open_regular(path)?;
     let mut reader=BufReader::new(file);
-    let chat=Chat::parse(&mut reader)?;
+    let chat=Chat::parse(&mut reader,true)?;
     if chat.id!=id{return Err(invalid("Identita' chat diversa da quella richiesta"));}
     reader.rewind()?;
     let mut digest=Sha256::new();let mut prefix=Sha256::new();let mut bytes=0u64;let mut buffer=[0u8;65536];
@@ -145,7 +165,7 @@ mod tests {
     use std::io::Cursor;
 
     fn parse(text: &str) -> io::Result<Chat> {
-        Chat::parse(&mut Cursor::new(text.as_bytes()))
+        Chat::parse(&mut Cursor::new(text.as_bytes()), false)
     }
 
     #[test]
@@ -174,5 +194,18 @@ mod tests {
         ] {
             assert!(parse(text).is_err(), "Accettato: {text}");
         }
+    }
+
+    #[test]
+    fn transfer_preserves_unreadable_history_and_requires_identity() {
+        let header = b"{\"type\":\"session_meta\",\"payload\":{\"id\":\"a\",\"cwd\":\"/work\"}}\n";
+        let tail = b"{\"type\":\"event_msg\",\"timestamp\":\"2026-12-02T06:16:31Z\",\"payload\":{}}\n";
+        let bytes = [header.as_slice(), b"\0\0\0\n", tail.as_slice()].concat();
+        let chat = Chat::parse(&mut Cursor::new(&bytes), true).unwrap();
+        assert_eq!(chat.record_count(), 3);
+        assert_eq!(chat.records[1], <[u8;32]>::from(Sha256::digest(b"\0\0\0\n")));
+        assert_eq!(chat.activity.as_deref(), Some("2026-12-02T06:16:31.000000000Z"));
+        assert!(Chat::parse(&mut Cursor::new(&bytes), false).is_err());
+        assert!(Chat::parse(&mut Cursor::new(b"\0\n"), true).is_err());
     }
 }
