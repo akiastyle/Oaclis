@@ -1,5 +1,5 @@
 <?php
-// index.php v2.11.1011
+// index.php v2.11.1036
 declare(strict_types=1);
 const ORIGIN = 'https://oaclis.krprojects.it';
 const PRIVATE_DIR = __DIR__ . '/../../.ac6d0ce49a137e5490ba0324';
@@ -40,6 +40,7 @@ function mobileGateway(array &$state,string $host,array $input,int $now): string
     $previous=$gateway['owner'];
     if ($host==='master') {
         $gateway['master_seen']=$now;
+        if (is_string($input['primary_host']??null)&&preg_match('/^[a-f0-9]{32}$/D',$input['primary_host'])) $gateway['primary_host']=$input['primary_host'];
         if (array_key_exists('backups',$input)) {
             $backups=$input['backups'];
             if (!is_array($backups)||count($backups)>64) throw new RuntimeException('Invalid backup hosts');
@@ -359,8 +360,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ((!$isAdmin&&!$isBackup)||($isAdmin&&$host!=='master')) respond([],403);
             $host=$isAdmin?'master':$host;
             $owner=mobileGateway($state,$host,$input,time());
+            $backupResult=[];
+            if ($isBackup) {
+                $profile=$state['mobile_gateway']['backups'][$host]??[];
+                $backupResult=['primary_host'=>$state['mobile_gateway']['primary_host']??null,'devices'=>[]];
+                if ($owner!=='master') $backupResult['available_chats']=array_keys(array_intersect_key($state['mobile_gateway']['available']??[],$profile));
+                foreach ($state['devices'] as $id=>$phone) {
+                    if ($phone['status']!=='approved') continue;
+                    $ids=array_values(array_filter(array_column($phone['chats']??[],'id'),fn($chat)=>array_key_exists($chat,$profile)));
+                    if ($ids) $backupResult['devices'][]=['id'=>'mobile-'.$id,'name'=>$phone['name'],'kind'=>'mobile','active'=>($phone['lastSeen']??0)>=time()-30,'chat_ids'=>$ids];
+                }
+            }
             if ($owner!==$host) {
-                $result=['host'=>$owner,'commands'=>[],'console_active'=>false];
+                $result=['host'=>$owner,'commands'=>[],'console_active'=>false]+$backupResult;
                 if ($isAdmin&&$owner!=='master') $result['available_chats']=array_keys($state['mobile_gateway']['available']??[]);
                 break;
             }
@@ -435,16 +447,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (($unchanged||is_string($screen))&&is_array($answer['jobs']??null)&&array_is_list($answer['jobs'])&&strlen(json_encode($answer['jobs']))<=65536&&!array_filter($answer['jobs'],fn($row)=>!is_array($row)||($row['chat_id']??null)!==$job['chat_id'])) $state['devices'][$target]['console']['result']['jobs']=$answer['jobs'];
                 if (($unchanged||is_string($screen))&&is_array($answer['speech']??null)&&strlen(json_encode($answer['speech'],JSON_UNESCAPED_UNICODE))<=10000) $state['devices'][$target]['console']['result']['speech']=$answer['speech'];
             }
-            $result=['host'=>$host,'commands'=>[], 'console_active'=>false];
-            if ($isBackup) {
-                $result['available_chats']=array_keys($state['mobile_gateway']['available']??[]);
-                $result['devices']=[];
-                foreach ($state['devices'] as $id=>$phone) {
-                    if ($phone['status']!=='approved') continue;
-                    $ids=array_values(array_filter(array_column($phone['chats']??[],'id'),fn($chat)=>mobileChatAvailable($state,$chat)));
-                    if ($ids) $result['devices'][]=['id'=>'mobile-'.$id,'name'=>$phone['name'],'kind'=>'mobile','active'=>($phone['lastSeen']??0)>=time()-30,'chat_ids'=>$ids];
-                }
-            }
+            $result=['host'=>$host,'commands'=>[], 'console_active'=>false]+$backupResult;
             foreach ($state['devices'] as $id=>$phone) {
                 $job=$phone['console']??[];
                 if ($phone['status']==='approved' && ($job['until']??0)>=time()) $result['console_active']=true;

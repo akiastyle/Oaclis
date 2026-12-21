@@ -1,4 +1,4 @@
-// mobile.rs v1.24.726
+// mobile.rs v1.24.733
 //! Explicit mobile invitations. Relay credentials never enter browser responses or logs.
 use crate::invalid;
 use qrcode::{QrCode, render::svg};
@@ -173,7 +173,8 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
             let mut sent_jobs:Option<Vec<Value>>=None;
             let mut sent_active:Option<Vec<String>>=None;
             let authority = loop {match crate::mobile_auth::at(&console_config) {Ok(authority)=>break authority,Err(_) if enabled=>return,Err(_)=>thread::sleep(Duration::from_secs(5))}};
-            let host=if enabled{"master".to_owned()}else{match crate::state_store::identity(&console_config){Ok(id) if id.len()==32=>id,_=>return}};
+            let identity=crate::state_store::identity(&console_config).unwrap_or_default();
+            let host=if enabled{"master".to_owned()}else if identity.len()==32{identity.clone()}else{return};
             let mut profiles=Value::Null;
             let mut sent_profiles=None;
             let mut profile_checked=std::time::Instant::now()-Duration::from_secs(10);
@@ -191,7 +192,7 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
                     profile_checked=std::time::Instant::now();
                 }
                 let send_profiles=enabled && profiles.is_object() && sent_profiles.as_ref()!=Some(&profiles) && results.is_empty();
-                if send_profiles {packet["backups"]=profiles.clone();}
+                if send_profiles {packet["backups"]=profiles.clone();packet["primary_host"]=json!(identity);}
                 if serving && sent_jobs.as_ref()!=Some(&jobs){packet["jobs"]=json!(jobs);}
                 if serving && sent_active.as_ref()!=Some(&active_chats){packet["active_chats"]=json!(active_chats);}
                 if let Ok(reply) = request(&console_config, packet) {
@@ -204,7 +205,7 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
                             for phone in &mut next {if let Some(previous)=devices.iter().find(|p|p["id"]==phone["id"]){for key in ["flow_in","flow_out","chat_flows"]{if let Some(value)=previous.get(key){phone[key]=value.clone();}}}}
                             *devices=next;
                         }
-                        let gateway=if owner==host{"master"}else{owner};
+                        let gateway=if owner==host{"master"}else if owner=="master"{reply["primary_host"].as_str().unwrap_or("unknown")}else{owner};
                         for phone in devices.iter_mut(){
                             if phone["gateway"]!=gateway {for key in ["flow_in","flow_out","chat_flows"]{phone.as_object_mut().unwrap().remove(key);}}
                             phone["gateway"]=json!(gateway);phone["gateway_chats"]=reply["available_chats"].clone();

@@ -1,4 +1,4 @@
-// map.js v4.137.3680
+// map.js v4.137.3684
 "use strict";
 // Shared controller state and API helpers are defined in app.js.
 
@@ -991,9 +991,9 @@ function mobileAccessGroups() {
     for (const connection of chatLinks) {
       if (connection.operation !== 'sync' || !authorized.has(connection.entry.id)) continue;
       const proofs = connection.flow?.proofs;
-      const aligned = proofs?.source?.sha256 && proofs.source.sha256 === proofs.target?.sha256;
+      const copied = proofs?.source?.sha256 && proofs?.target?.sha256 && (connection.flow.initialized || proofs.source.sha256 === proofs.target.sha256);
       for (const source of [connection.source,connection.target]) {
-        if (!computers.has(source) || (!aligned && !(source===gateway && phone.gateway_chats?.includes(connection.entry.id)))) continue;
+        if (!computers.has(source) || (!copied && !(source===gateway && phone.gateway_chats?.includes(connection.entry.id)))) continue;
         if (source===gateway && phone.gateway_chats && !phone.gateway_chats.includes(connection.entry.id)) continue;
         if (!standby.has(source)) standby.set(source,{id:phone.id+'-'+source,name:phone.name,source,target:phone.id,active:phone.active&&gateway===source,entries:[]});
         const group = standby.get(source);
