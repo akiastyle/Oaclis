@@ -1,4 +1,4 @@
-// map.js v4.137.3684
+// map.js v4.137.3700
 "use strict";
 // Shared controller state and API helpers are defined in app.js.
 
@@ -985,19 +985,23 @@ function mobileAccessGroups() {
   for (const phone of data.mobile_devices || []) {
     const entries = (phone.chat_ids || []).filter(id=>!deleted.has(id)).map(id=>catalog.get(id) || {id,name:id});
     const gateway = phone.gateway && phone.gateway !== 'master' ? 'peer-'+phone.gateway : master.id;
-    groups.push({...phone,active:phone.active&&gateway===master.id,source:master.id,target:phone.id,entries});
+    const local={...phone,active:phone.active&&gateway===master.id,source:master.id,target:phone.id,entries,pending:new Set()};
+    groups.push(local);
     const authorized = new Map(entries.map(entry=>[entry.id,entry]));
     const standby = new Map();
     for (const connection of chatLinks) {
       if (connection.operation !== 'sync' || !authorized.has(connection.entry.id)) continue;
       const proofs = connection.flow?.proofs;
       const copied = proofs?.source?.sha256 && proofs?.target?.sha256 && (connection.flow.initialized || proofs.source.sha256 === proofs.target.sha256);
+      const pending = copied && proofs.source.sha256 !== proofs.target.sha256;
+      if (pending && gateway!==master.id && [connection.source,connection.target].includes(gateway)) local.pending.add(connection.entry.id);
       for (const source of [connection.source,connection.target]) {
         if (!computers.has(source) || (!copied && !(source===gateway && phone.gateway_chats?.includes(connection.entry.id)))) continue;
         if (source===gateway && phone.gateway_chats && !phone.gateway_chats.includes(connection.entry.id)) continue;
-        if (!standby.has(source)) standby.set(source,{id:phone.id+'-'+source,name:phone.name,source,target:phone.id,active:phone.active&&gateway===source,entries:[]});
+        if (!standby.has(source)) standby.set(source,{id:phone.id+'-'+source,name:phone.name,source,target:phone.id,active:phone.active&&gateway===source,entries:[],pending:new Set()});
         const group = standby.get(source);
         if (!group.entries.some(entry=>entry.id===connection.entry.id)) group.entries.push(authorized.get(connection.entry.id));
+        if (pending && source!==gateway) group.pending.add(connection.entry.id);
       }
     }
     groups.push(...standby.values());
@@ -1048,6 +1052,7 @@ function renderMobileLinks(groups) {
     renderAccessBadges(path, device, badges, markers);
     svg.querySelectorAll('.link-flow-trace[data-id="' + CSS.escape(device.id) + '"]').forEach(trace => trace.setAttribute('d', path.getAttribute('d')));
     path.dataset.active = String(device.active === true);
+    path.dataset.syncPending=String(device.entries.length>0&&device.entries.every(entry=>device.pending?.has(entry.id)));
     arrows.get(device.id).dataset.active = path.dataset.active;
   }
   document.querySelectorAll('.access-chat').forEach(node=>{if(!badges.has(node.dataset.accessKey)){node.accessPanel?.remove();node.remove();}});
@@ -1084,6 +1089,9 @@ function updateAccessChatActivity() {
     for(const row of marker.accessPanel?.querySelectorAll('.access-chat-row') || []){
       const value=String(active.includes(row.dataset.chatId));
       if(row.dataset.sessionOpen!==value)row.dataset.sessionOpen=value;
+      const pending=group.pending?.has(row.dataset.chatId)===true;
+      row.dataset.syncPending=String(pending);
+      row.title=pending?OaclisSettings.text('In attesa di sincronizzazione'):'';
     }
   }
 }
@@ -1153,6 +1161,10 @@ function renderAccessBadges(path, group, keep, markers) {
       main.setAttribute('aria-label',main.title);open.title=OaclisSettings.text('Apri console')+' · '+name;open.setAttribute('aria-label',open.title);
       marker.style.color=color;main.querySelector('.chat-badge').style.color=color;marker.dataset.presentation=presentation;
     }
+    const pending=grouped?group.entries.every(chat=>group.pending?.has(chat.id)):group.pending?.has(entry.id)===true;
+    marker.dataset.syncPending=String(pending);
+    const title=name+(pending?' · '+OaclisSettings.text('In attesa di sincronizzazione'):'');
+    if(marker.title!==title){marker.title=title;main.title=(grouped?OaclisSettings.text('Mostra chat')+' · ':OaclisSettings.text('Trascina '))+title;main.setAttribute('aria-label',main.title);}
     const geometry = JSON.stringify([path.getAttribute('d'),index,entries.length]);
     if (marker.dataset.geometry !== geometry) {
       marker.accessMidpoint = path.getPointAtLength(path.getTotalLength()*(index+1)/(entries.length+1));

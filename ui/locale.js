@@ -1,4 +1,4 @@
-// locale.js v1.3.653
+// locale.js v1.3.654
 'use strict';
 window.OaclisSettings=(()=>{
  // Set language to 'it' or 'en' to pin it; 'auto' follows browser preferences.
@@ -240,6 +240,7 @@ window.OaclisSettings=(()=>{
   "Compilazione e installazione": "Building and installing",
   "Riavvio": "Restarting",
   "In attesa del dispositivo": "Waiting for device",
+  "In attesa di sincronizzazione": "Waiting for synchronization",
   "Oaclis è allineato su": "Oaclis is up to date on",
   "Riavvio Oaclis richiesto su": "Oaclis restart requested on",
   "Il dispositivo non comunica la versione installata": "The device is not reporting its installed version",

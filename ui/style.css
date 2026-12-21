@@ -1,4 +1,4 @@
-/* style.css v2.0.1672 */
+/* style.css v2.0.1676 */
 :root {
   color-scheme: light;
   /* Typography */
@@ -1262,7 +1262,9 @@ select {
 .mobile-chat-option input { width: var(--size-20); height: var(--size-20); margin: 0; flex-shrink: 0; accent-color: var(--scope-active); }
 .mobile-chat-option span { min-width: 0; overflow-wrap: anywhere; }
 
-#mobile-links > path { transition: stroke var(--duration-ui) var(--ease-ui); }
+#mobile-links > path { transition: stroke var(--duration-ui) var(--ease-ui), opacity var(--duration-ui) var(--ease-ui); }
+.access-chat,.access-chat-row { transition: opacity var(--duration-ui) var(--ease-ui); }
+#mobile-links > path[data-sync-pending="true"],.access-chat[data-sync-pending="true"],.access-chat-row[data-sync-pending="true"] { opacity: var(--opacity-disabled); }
 #mobile-links marker path { fill: var(--muted); stroke: none; stroke-dasharray: none; }
 #mobile-links marker[data-active="true"] path { fill: var(--status-online); }
 
