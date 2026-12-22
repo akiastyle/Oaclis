@@ -1,4 +1,4 @@
-// map.js v4.137.3708
+// map.js v4.137.3714
 "use strict";
 // Shared controller state and API helpers are defined in app.js.
 
@@ -382,7 +382,11 @@ function drawChatLink(connection, index, lane = 0, existing = null) {
     finally { marker.playPending = false; if (play.isConnected) { renderLink(true); updateBadgeMotion(marker, chatLinks.find(value => value.entry.id === connection.entry.id && value.source === connection.source && value.target === connection.target) || connection); } }
   });
   marker.title = name + (connection.flow?.error ? " · " + connection.flow.error : phase === "conflict" ? OaclisSettings.text(" · Le copie divergono: scegliere quale mantenere") : phase === "offline" ? OaclisSettings.text(" · In attesa del dispositivo") : phase === "waiting_inventory" ? " · " + OaclisSettings.text("In attesa del check locale dei moduli attivi sulla sorgente") : "");
-  if (play.disabled && connection.flow?.error) {play.title=connection.flow.error;play.setAttribute("aria-label",play.title);}
+  if (play.disabled && connection.flow?.error) {
+    const title = ["waiting","waiting_inventory"].includes(phase) ? "Confronto in attesa" : phase === "conflict" ? "Conflitto di sincronizzazione" : "Sincronizzazione non riuscita";
+    play.title=OaclisSettings.text(title)+"\n"+OaclisSettings.text(connection.flow.error);
+    play.setAttribute("aria-label",play.title);
+  }
   const url = appearance(connection.entry).url || "";
   let web = marker.querySelector(".link-web");
   if (url) {

@@ -1,4 +1,4 @@
-// locale.js v1.3.655
+// locale.js v1.3.659
 'use strict';
 window.OaclisSettings=(()=>{
  // Set language to 'it' or 'en' to pin it; 'auto' follows browser preferences.
@@ -270,6 +270,10 @@ window.OaclisSettings=(()=>{
   "Sincronizzazione in corso": "Sync in progress",
   "Sincronizzazione non disponibile": "Sync unavailable",
   "Sincronizzazione interrotta": "Sync interrupted",
+  "Sincronizzazione non riuscita": "Sync failed",
+  "Confronto in attesa": "Comparison pending",
+  "Conflitto di sincronizzazione": "Sync conflict",
+  "Archivio della chat in aggiornamento. Il confronto riprenderà automaticamente.": "Chat archive is being updated. Comparison will resume automatically.",
   "In attesa del check locale dei moduli attivi sulla sorgente": "Waiting for local checks of the selected source modules",
   "Le copie divergono: scegliere quale mantenere": "Copies diverge: choose which one to keep",
   "Check in corso": "Check in progress",

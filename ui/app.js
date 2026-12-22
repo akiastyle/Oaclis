@@ -1,4 +1,4 @@
-// app.js v4.172.3469
+// app.js v4.172.3482
 "use strict";
 OaclisSettings.translate(document.body);
 let consoleWindow=null;
@@ -401,8 +401,9 @@ function notifyOperationErrors() {
   let message = "";
   const report = (key, title, error) => {
     if (!error) return;
-    current.set(key,error);
-    if (notifiedOperationErrors && notifiedOperationErrors.get(key) !== error) message = title + "\n" + OaclisSettings.text(error);
+    const text = title + "\n" + OaclisSettings.text(error);
+    current.set(key,text);
+    if (notifiedOperationErrors && notifiedOperationErrors.get(key) !== text) message = text;
   };
   for (const connection of chatLinks) {
     const flow = connection.flow, key = JSON.stringify([connection.entry.id, connection.source, connection.target, flow?.generation]);
@@ -413,7 +414,11 @@ function notifyOperationErrors() {
     }
     if (!["failed", "waiting", "waiting_inventory", "conflict"].includes(flow?.phase)) continue;
     if (flow.error === "In attesa del check locale dei moduli attivi sulla sorgente") continue;
-    report(key, chatLabel(connection.entry) + " · " + OaclisSettings.text("Sincronizzazione interrotta"), flow.error);
+    const waiting = flow.phase === "waiting" || flow.phase === "waiting_inventory";
+    const title = waiting ? "Confronto in attesa" : flow.phase === "conflict" ? "Conflitto di sincronizzazione" : "Sincronizzazione non riuscita";
+    const detail = waiting && /File modificato durante la lettura|Chat cambiata durante il confronto/.test(flow.error)
+      ? "Archivio della chat in aggiornamento. Il confronto riprenderà automaticamente." : flow.error;
+    report(key, chatLabel(connection.entry) + " · " + OaclisSettings.text(title), detail);
   }
   for (const [id,runtime] of Object.entries(data.device_runtime || {})) {
     if (runtime.update?.status === "failed") {
@@ -422,7 +427,7 @@ function notifyOperationErrors() {
     }
   }
   if (data.job?.status === "failed") {
-    report("job:"+data.job.chat_id, (data.job.title || "Oaclis") + " · " + OaclisSettings.text("Sincronizzazione interrotta"), data.job.message);
+    report("job:"+data.job.chat_id, (data.job.title || "Oaclis") + " · " + OaclisSettings.text("Sincronizzazione non riuscita"), data.job.message);
   }
   notifiedOperationErrors = current;
   if (message) notice(message);
