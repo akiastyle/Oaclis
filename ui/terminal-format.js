@@ -1,4 +1,4 @@
-// terminal-format.js v1.50.492
+// terminal-format.js v1.50.512
 "use strict";
 const OaclisTerminal = (() => {
   const chatOrder=new Intl.Collator('it',{numeric:true,sensitivity:'base'});
@@ -80,15 +80,21 @@ const OaclisTerminal = (() => {
       const signature=JSON.stringify(style);
       if(span.dataset.sgr!==signature){span.removeAttribute('style');Object.assign(span.style,style);span.dataset.sgr=signature;}
       if(span.textContent!==chunk.text||span.dataset.href!==(chunk.href||'')){
-        if(!chunk.href&&!/https?:\/\//i.test(chunk.text)&&span.firstChild?.nodeType===3&&chunk.text.startsWith(span.textContent)){span.firstChild.appendData(chunk.text.slice(span.textContent.length));continue;}
-        span.replaceChildren();span.dataset.href=chunk.href||'';
+        span.dataset.href=chunk.href||'';
+        if(!chunk.href&&!/https?:\/\//i.test(chunk.text)){
+          if(span.childNodes.length===1&&span.firstChild.nodeType===3)span.firstChild.data=chunk.text;
+          else span.textContent=chunk.text;
+          continue;
+        }
+        const content=document.createDocumentFragment();
         const links=chunk.href?[{index:0,0:chunk.text,href:chunk.href}]:[...chunk.text.matchAll(/https?:\/\/[^\s<>"\x00-\x20]+/gi)];let cursor=0;
         for(const match of links){
           const label=match.href?match[0]:match[0].replace(/[.,;:!?)\]]+$/,'');
-          span.append(document.createTextNode(chunk.text.slice(cursor,match.index)));
-          const link=document.createElement('a');link.href=match.href||label;link.target='_blank';link.rel='noopener noreferrer';link.textContent=label;span.append(link);cursor=match.index+label.length;
+          content.append(document.createTextNode(chunk.text.slice(cursor,match.index)));
+          const link=document.createElement('a');link.href=match.href||label;link.target='_blank';link.rel='noopener noreferrer';link.textContent=label;content.append(link);cursor=match.index+label.length;
         }
-        span.append(document.createTextNode(chunk.text.slice(cursor)));
+        content.append(document.createTextNode(chunk.text.slice(cursor)));
+        span.replaceChildren(content);
       }
     }
     while(element.childNodes.length>chunks.length)element.lastChild.remove();
@@ -96,7 +102,9 @@ const OaclisTerminal = (() => {
   }
   function renderConsole(element,screen,ansi){
     if(element.consoleSource===screen&&element.consoleSourceAnsi===ansi&&element.textContent===element.terminalText)return false;
-    render(element,consoleScreen(screen),ansi);element.consoleSource=screen;element.consoleSourceAnsi=ansi;return true;
+    const text=consoleScreen(screen);
+    if(!text)return false;
+    render(element,text,ansi);element.consoleSource=screen;element.consoleSourceAnsi=ansi;return true;
   }
 function consoleScreen(value){
  const lines=String(value??'').split('\n');
