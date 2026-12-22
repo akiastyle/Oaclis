@@ -1,4 +1,4 @@
-// mobile.rs v1.24.733
+// mobile.rs v1.26.797
 //! Explicit mobile invitations. Relay credentials never enter browser responses or logs.
 use crate::invalid;
 use qrcode::{QrCode, render::svg};
@@ -159,6 +159,28 @@ impl Registry {
     }
 }
 
+fn console_peer(config:&Path,chat:&str)->io::Result<Option<crate::devices::Device>> {
+    let state=crate::state_store::snapshot(config)?;
+    let runtime=crate::shared_settings::runtime(config)?;
+    let links=state.links.values().filter(|link|link["entry"]["id"]==chat).collect::<Vec<_>>();
+    let peer=|link:&Value| if link["source"]=="master" {link["target"].as_str().map(str::to_owned)}
+        else if link["target"]=="master" {link["source"].as_str().map(str::to_owned)} else {None};
+    let active=links.iter().filter_map(|link|peer(link)).find(|id|
+        runtime[id]["available"]==true && runtime[id]["active_chats"].as_array().is_some_and(|chats|chats.iter().any(|id|id==chat)));
+    let selected=active.or_else(||{
+        if crate::terminal::active_chats().iter().any(|id|id==chat) {return None;}
+        links.iter().find_map(|link|{
+            if link["operation"]!="sync" || link["scopes"]["chat"]==false {return None;}
+            let side=if link["source"]=="master" {"target"} else {"source"};
+            (link["flow"]["newer"]==side && link["flow"]["proofs"][side]["sha256"].is_string()).then(||peer(link)).flatten()
+        })
+    });
+    let Some(id)=selected else {return Ok(None);};
+    let device=crate::devices::load(config.join("devices.json"))?.into_iter().find(|d|d.id==id)
+        .ok_or_else(||invalid("Dispositivo della chat non disponibile"))?;
+    Ok(Some(device))
+}
+
 pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
     let registry = Arc::new(Registry { devices: Mutex::new(Vec::new()), exchange: Mutex::new(()) });
     {
@@ -170,6 +192,7 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
             let mut deliveries=Vec::<(String,String)>::new();
             let mut pending_log:Option<(String,bool)>=None;
             let mut last_read=String::new();
+            let mut routes=std::collections::BTreeMap::<String,Option<crate::devices::Device>>::new();
             let mut sent_jobs:Option<Vec<Value>>=None;
             let mut sent_active:Option<Vec<String>>=None;
             let authority = loop {match crate::mobile_auth::at(&console_config) {Ok(authority)=>break authority,Err(_) if enabled=>return,Err(_)=>thread::sleep(Duration::from_secs(5))}};
@@ -185,7 +208,15 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
             loop {
                 let mut active = false;
                 let jobs=if serving{authority.visible_jobs()}else{vec![]};
-                let active_chats=if serving{authority.active_chats()}else{vec![]};
+                let mut active_chats=if serving{authority.active_chats()}else{vec![]};
+                if enabled && serving && let Ok(runtime)=crate::shared_settings::runtime(&console_config) {
+                    for (peer,chats) in profiles.as_object().into_iter().flatten() {
+                        for chat in runtime[format!("peer-{peer}")]["active_chats"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                            if chats.get(chat).is_some() {active_chats.push(chat.to_owned());}
+                        }
+                    }
+                    active_chats.sort();active_chats.dedup();
+                }
                 let mut packet=json!({"action":"console-exchange","host":host,"results":results,"security":authority.security(),"desktop_shot_device":shot_device});
                 if enabled && profile_checked.elapsed()>=Duration::from_secs(2) {
                     if let Ok(backups)=crate::mobile_auth::backup_profiles(&console_config){profiles=json!(backups);}
@@ -213,6 +244,7 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
                     }
                     if owner!=host {
                         serving=false;
+                        routes.clear();
                         sent_active=None;sent_jobs=None;results.clear();deliveries.clear();pending_log=None;
                         thread::sleep(Duration::from_secs(2));continue;
                     }
@@ -245,10 +277,18 @@ pub(crate) fn start(config: PathBuf, enabled: bool) -> Arc<Registry> {
                         }
                         let result=checked.and_then(|value|{
                             if matches!(value["action"].as_str(),Some("input"|"stop"|"open"|"create")) { console_registry.flow(device,"flow_in",value["chat_id"].as_str().unwrap()); }
-                            let result=crate::terminal::request(None,&value).and_then(|result| {
+                            let chat_id=value["chat_id"].as_str().unwrap();
+                            let action=value["action"].as_str().unwrap_or("");
+                            let routed=enabled && !matches!(action,"create"|"engines"|"models");
+                            if routed && (action=="open" || !routes.contains_key(chat_id)) {
+                                routes.insert(chat_id.to_owned(),console_peer(&console_config,chat_id)?);
+                            }
+                            let destination=if routed {routes.get(chat_id).and_then(Option::as_ref)} else {None};
+                            let result=crate::terminal::request(destination,&value).and_then(|result| {
                                 if value["action"]=="create"{authority.allow_created(device,value["chat_id"].as_str().unwrap(),result["new_chat"]["id"].as_str().ok_or_else(||invalid("Nuova chat non disponibile"))?)?;}
                                 Ok(result)
                             });
+                            if action=="stop" && result.is_ok() {routes.remove(chat_id);}
                             let chat=result.as_ref().ok().and_then(|result|result["new_chat"]["name"].as_str()).map(str::to_owned).unwrap_or_else(||crate::state_transport::chat_name(value["chat_id"].as_str().unwrap_or("")));
                             let action=value["action"].as_str().unwrap_or("");
                             pending_log=Some((format!("PWA · {} · {}",authority.phone_name(device),crate::state_transport::console_message(&chat,action,value["image"].is_string(),&result)),action=="read"&&result.as_ref().is_ok_and(|value|value["unchanged"]==true)));
@@ -369,6 +409,26 @@ pub(crate) fn chat_access(config: &Path, codex: &Path, value: &Value, registry: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mobile_console_uses_the_peer_running_the_chat() {
+        let root=std::env::temp_dir().join(format!("oaclis-mobile-route-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&root).unwrap();
+        let device=crate::devices::Device {id:"peer-fixture".into(),name:"Jetson".into(),ssh_alias:"jetson-fixture".into()};
+        crate::devices::save(root.join("devices.json"),std::slice::from_ref(&device)).unwrap();
+        let chat="mobile-route-fixture";
+        crate::state_store::change(&root,|state|{
+            Arc::make_mut(&mut state.links).insert("fixture".into(),json!({"source":"master","target":device.id,"operation":"sync","entry":{"id":chat},"flow":{"newer":"source","proofs":{"target":{"sha256":"peer-proof"}}}}));Ok(())
+        }).unwrap();
+        crate::shared_settings::publish_runtime(&root,&device.id,Ok(json!({"available":true,"active_chats":[chat]}))).unwrap();
+        assert_eq!(console_peer(&root,chat).unwrap().unwrap().id,device.id);
+        crate::shared_settings::publish_runtime(&root,&device.id,Ok(json!({"available":true,"active_chats":[]}))).unwrap();
+        assert!(console_peer(&root,chat).unwrap().is_none());
+        crate::state_store::change(&root,|state|{
+            Arc::make_mut(&mut state.links).get_mut("fixture").unwrap()["flow"]["newer"]=json!("target");Ok(())
+        }).unwrap();
+        assert_eq!(console_peer(&root,chat).unwrap().unwrap().id,device.id);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     use super::*;
     #[test]
     fn pending_filters_public_fields_and_rejects_invalid_identity() {
