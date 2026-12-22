@@ -1,4 +1,4 @@
-// initial_inventory.rs v2.24.1289
+// initial_inventory.rs v2.24.1291
 //! One initial inventory per local chat; saved results remain cached.
 use crate::{catalog::{local as catalog,remote as remote_catalog},devices,environment,invalid};
 use serde_json::{Value,json};
@@ -32,7 +32,6 @@ pub(crate) fn start(codex: PathBuf, config: PathBuf, active: Arc<Mutex<std::coll
                         if let Ok(manifest)=serde_json::from_value::<environment::Manifest>(cached["manifest"].clone()) {
                             if let Err(error)=crate::preparation::refresh(&config,id,Path::new(chat["path"].as_str().unwrap_or("")),&manifest) {eprintln!("Oaclis: check locale: {error}");}
                         }
-                        let _ = crate::app_inventory::request(&config,&json!({"chat_id":id}));
                     }
                     continue;
                 }
@@ -46,7 +45,6 @@ pub(crate) fn start(codex: PathBuf, config: PathBuf, active: Arc<Mutex<std::coll
                     Err(error) => json!({"status":"failed", "revision":revision, "error":error.to_string(), "auth_revision":auth_revision}),
                 };
                 let _ = environment::database(&config, &key, "analysis-save", Some(&result));
-                if result["status"] == "ready" { let _ = crate::app_inventory::request(&config,&json!({"chat_id":id})); }
                 active.lock().unwrap().remove(&key);
             }
         }

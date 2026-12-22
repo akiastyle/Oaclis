@@ -1,4 +1,4 @@
-// ssh_gateway.rs v1.21.575
+// ssh_gateway.rs v1.21.579
 //! Forced SSH entry point: native Oaclis requests and rsync server mode, never a remote shell.
 use crate::{invalid, paths::validate_absolute, transfer::{self, Receipt}};
 use serde_json::Value;
@@ -61,7 +61,9 @@ fn execute(value: &Value) -> io::Result<Vec<u8>> {
         },
         Some("mkdir") => { crate::rules::ensure_local(path(value,"target")?)?; Ok(vec![]) },
         Some("list") => {
-            let output = Command::new("find").arg("--").arg(path(value,"target")?).args(["-printf", "%y\\0%P\\0"]).output()?;
+            let target=path(value,"target")?;
+            if value["links_only"]==true { return crate::environment::project_links(target); }
+            let output=Command::new("find").arg("--").arg(target).args(["-printf", "%y\\0%P\\0"]).output()?;
             if !output.status.success() { return Err(io::Error::other("Lettura cartella non riuscita")); } Ok(output.stdout)
         },
         Some("chmod") => {

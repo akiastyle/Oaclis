@@ -1,4 +1,4 @@
-// preparation.rs v1.5.120
+// preparation.rs v1.5.128
 //! Persistent source sizes, collected once without SSH, hashing or transfers.
 use crate::{environment::{self, Manifest}, invalid, rules};
 use serde_json::{Value, json};
@@ -8,7 +8,7 @@ pub(crate) fn capture(config: &Path, chat_id: &str, chat_path: &Path, manifest: 
     let key = environment::key("master", chat_id)?;
     let saved = environment::database(config, &key, "preparation-get", None)?;
     if saved["status"] != "missing" { return Ok(saved); }
-    manifest.validate()?;
+    manifest.validate_paths()?;
     let (_, chat) = crate::open_regular(chat_path)?;
     let mut paths = Vec::new();
     let mut total = Some(0u64);
@@ -34,15 +34,13 @@ pub(crate) fn capture(config: &Path, chat_id: &str, chat_path: &Path, manifest: 
 
 /// Local measurements are independent of AI detection and of transfer execution.
 pub(crate) fn refresh(config: &Path, chat_id: &str, chat_path: &Path, manifest: &Manifest) -> io::Result<Value> {
-    manifest.validate()?;
+    manifest.validate_paths()?;
     let key=environment::key("master",chat_id)?;
-    let saved=environment::database(config,&key,"preparation-get",None)?;
     let (_,chat)=crate::open_regular(chat_path)?;
     let mut paths=Vec::new();let mut total=Some(0u64);let mut files=0u64;
     for root in manifest.paths.iter().collect::<std::collections::BTreeSet<_>>() {
         if manifest.paths.iter().any(|other|other!=root && root.starts_with(other)) {continue;}
-        let previous=saved["paths"].as_array().and_then(|items|items.iter().find(|v|v["path"]==json!(root))).unwrap_or(&Value::Null);
-        match rules::selected_snapshot(root,previous) {
+        match rules::selected_snapshot(root) {
             Ok(value)=>{total=total.and_then(|n|n.checked_add(value["bytes"].as_u64().unwrap()));files+=value["files"].as_u64().unwrap();paths.push(value);},
             Err(error)=>{total=None;paths.push(json!({"path":root,"error":error.to_string()}));}
         }

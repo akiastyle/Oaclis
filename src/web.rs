@@ -1,4 +1,4 @@
-// web.rs v2.29.1973
+// web.rs v2.29.1978
 //! Browser UI adapter. Transfer decisions remain in the existing core modules.
 use crate::{
     devices::{self, Device},
@@ -60,13 +60,14 @@ fn association(value: &Value, devices: &[Device]) -> io::Result<(String, Value)>
     if label.chars().count() > 160 || label.chars().any(char::is_control) {
         return Err(invalid("Nome collegamento non valido"));
     }
-    let scopes: environment::Scopes = serde_json::from_value(
+    let mut scopes: environment::Scopes = serde_json::from_value(
         value
             .get("scopes")
             .cloned()
-            .unwrap_or_else(|| json!({"chat":true,"paths":true,"apps":true})),
+            .unwrap_or_else(|| json!({"chat":true,"paths":true,"apps":false})),
     )
     .map_err(io::Error::other)?;
+    scopes.apps = false;
     let mut pair = [source, target];
     pair.sort();
     Ok((

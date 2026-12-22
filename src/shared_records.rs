@@ -1,4 +1,4 @@
-// shared_records.rs v1.19.875
+// shared_records.rs v1.19.877
 //! Shared settings retain the existing clocks, stable identities and ownership boundaries.
 use std::sync::Arc;
 use crate::{
@@ -358,7 +358,7 @@ pub(crate) fn apply(
                     record,
                     value
                         .get("scopes")
-                        .unwrap_or(&json!({"chat":true,"paths":true,"apps":true})),
+                        .unwrap_or(&json!({"chat":true,"paths":true,"apps":false})),
                 )?;
                 record.hidden = value["hidden"] == true || value["list_hidden"] == true;
             }

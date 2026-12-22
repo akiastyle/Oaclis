@@ -1,4 +1,4 @@
-// locale.js v1.3.654
+// locale.js v1.3.655
 'use strict';
 window.OaclisSettings=(()=>{
  // Set language to 'it' or 'en' to pin it; 'auto' follows browser preferences.
@@ -278,6 +278,7 @@ window.OaclisSettings=(()=>{
   "Analisi non riuscita.": "Analysis failed.",
   "In attesa dei percorsi da analizzare": "Waiting for paths to analyze",
   "Nessun percorso individuato": "No paths found",
+  "Programmi disponibili": "Available programs",
   "Nessuna app aggiuntiva individuata": "No additional apps found",
   "Requisiti non ancora rilevati": "Requirements not yet detected",
   "Rilevamento requisiti in corso…": "Detecting requirements…",

@@ -1,4 +1,4 @@
-// dependency_inventory.rs v1.29.347
+// dependency_inventory.rs v1.30.352
 //! Inspect source files and installed metadata without importing project code.
 use crate::{environment_setup as setup,invalid};
 use regex::Regex;
@@ -7,6 +7,11 @@ use rustpython_ast::Visitor;
 use serde_json::{Value,json};
 use std::{collections::{BTreeMap,BTreeSet},env,fs,io,path::{Path,PathBuf},process::Command,sync::LazyLock,time::Duration};
 const COMMANDS:&[(&str,&str)]=&[("python3","Python 3"),("node","Node.js"),("npm","npm"),("cargo","Cargo"),("rustc","Rust"),("php","PHP"),("composer","Composer"),("ruby","Ruby"),("bundle","Bundler"),("go","Go"),("docker","Docker"),("apache2ctl","Apache"),("nginx","Nginx"),("pdftoppm","Poppler"),("pdftotext","Poppler"),("ffmpeg","FFmpeg"),("mutool","MuPDF"),("potrace","Potrace"),("resvg","resvg"),("tesseract","Tesseract"),("gs","Ghostscript"),("sqlite3","SQLite CLI"),("chromium","Chromium")];
+pub(crate) fn programs() -> io::Result<Value> {
+    use std::os::unix::fs::PermissionsExt;
+    let bins=setup::bins()?;
+    Ok(json!(COMMANDS.iter().filter(|(name,_)|bins.iter().any(|dir|dir.join(name).metadata().is_ok_and(|m|m.is_file() && m.permissions().mode()&0o111!=0))).map(|(_,label)|*label).collect::<BTreeSet<_>>()))
+}
 static VERSION:LazyLock<Regex>=LazyLock::new(||Regex::new(r"\d+(?:\.\d+){1,3}").unwrap());
 static PORT:LazyLock<Regex>=LazyLock::new(||Regex::new(r"https?://(?:localhost|127\.0\.0\.1|\[::1\]):(\d+)").unwrap());
 fn command_label(name:&str)->Option<&'static str>{COMMANDS.iter().find(|(n,_)|*n==name).map(|(_,label)|*label)}

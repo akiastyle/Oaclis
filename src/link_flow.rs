@@ -1,4 +1,4 @@
-// link_flow.rs v1.21.438
+// link_flow.rs v1.25.492
 //! Link lifecycle: compare immutable proofs, persist intent, never transfer from a poll.
 use crate::{devices::Device, environment, invalid, catalog};
 use serde_json::{Value, json};
@@ -52,20 +52,15 @@ pub(crate) fn compare_proofs(source: Option<&Value>, target: Option<&Value>) -> 
     }
 }
 
-fn module_signature(chat: Option<&Value>, module: &str) -> Option<Value> {
-    let chat=chat?;let record=&chat["sync_data"][module];
+fn path_signature(chat: Option<&Value>) -> Option<Value> {
+    let chat=chat?;let record=&chat["sync_data"]["paths"];
     if record["status"]!="ready" {return None;}
     let home=chat["analysis"]["manifest"]["home"].as_str().unwrap_or("");
     let path_key=|path:&str| if !home.is_empty() {path.strip_prefix(&format!("{home}/")).map(|v|format!("~/{v}")).unwrap_or_else(||path.to_owned())} else {path.to_owned()};
     let mut items=Vec::new();
-    if module=="paths" {
-        for item in record["items"].as_array().into_iter().flatten() {
-            let hash=item["sha256"].as_str()?;
-            items.push(json!([path_key(item["path"].as_str()?),hash]));
-        }
-    } else {
-        for item in record["requirements"].as_array().into_iter().flatten() {items.push(json!([item["kind"],item["name"],item["version"]]));}
-        for item in record["configs"].as_array().into_iter().flatten() {items.push(json!([item["service"],path_key(item["path"].as_str().unwrap_or("")),item["modules"]]));}
+    for item in record["items"].as_array().into_iter().flatten() {
+        let hash=item["sha256"].as_str()?;
+        items.push(json!([path_key(item["path"].as_str()?),hash]));
     }
     items.sort_by_cached_key(Value::to_string);
     Some(json!(items))
@@ -80,12 +75,9 @@ fn remember_delivery(config: &Path, link: &Value, flow: &mut Value) -> io::Resul
         else if record["source_device_id"]==link["target"] {"target"} else {return Ok(());};
     let other = if side=="source" {"target"} else {"source"};
     let modules = if record["modules"].is_object() {record["modules"].clone()} else {flow["modules"].clone()};
-    for name in ["paths","apps"] {
-        if record["scopes"][name]!=true || record["module_progress"][name]["progress"].as_f64()!=Some(1.0)
-            || record["results"][name].is_null() || !modules[name][side].is_array() {continue;}
-        if name=="apps" && !record["results"][name].as_array().is_some_and(|items|items.iter().any(|item|item["installation"]["status"]=="completed")) {continue;}
-        flow["delivered"][name]=json!({"source":side,"signature":modules[name][side],"target_before":modules[name][other]});
-        if name=="apps" {flow["delivered"][name]["installed"]=json!(true);}
+    if record["scopes"]["paths"]==true && record["module_progress"]["paths"]["progress"].as_f64()==Some(1.0)
+        && !record["results"]["paths"].is_null() && modules["paths"][side].is_array() {
+        flow["delivered"]["paths"]=json!({"source":side,"signature":modules["paths"][side],"target_before":modules["paths"][other]});
     }
     Ok(())
 }
@@ -96,19 +88,19 @@ fn match_modules(link: &Value, flow: &mut Value, source: Option<&Value>, target:
     let mut modules=json!({});let mut waiting=false;let mut changed=false;
     let mut errors = Vec::new();
     for name in ["chat","paths","apps"] {
-        let enabled=link["scopes"][name]!=false;
-        let (a,b)=if name=="chat" {(Some(flow["proofs"]["source"]["sha256"].clone()),Some(flow["proofs"]["target"]["sha256"].clone()))}
-            else {(module_signature(source,name),module_signature(target,name))};
+        let enabled=name!="apps" && link["scopes"][name]!=false;
+        let (a,b)=if !enabled {(None,None)} else if name=="chat" {(Some(flow["proofs"]["source"]["sha256"].clone()),Some(flow["proofs"]["target"]["sha256"].clone()))}
+            else {(path_signature(source),path_signature(target))};
         let winner_ready=if winner=="target" {b.is_some()} else {a.is_some()};
-        let available=if name=="chat" {selected.is_some()} else {winner_ready};
+        let available=if name=="chat" {selected.is_some()} else {winner_ready || selected.is_some_and(|chat|chat["analysis"]["status"]=="ready")};
         let empty=if winner=="target" {b.as_ref()} else {a.as_ref()}.is_some_and(|v|v==&json!([]));
         let receipt=&flow["delivered"][name];
         let (selected_signature,other_signature)=if winner=="target" {(&b,&a)} else {(&a,&b)};
-        let delivered=name!="chat" && (name!="apps" || receipt["installed"]==true) && receipt["source"]==winner
+        let delivered=name=="paths" && receipt["source"]==winner
             && selected_signature.as_ref().is_some_and(|signature|signature==&receipt["signature"])
             && (receipt.get("target_before")==Some(other_signature.as_ref().unwrap_or(&Value::Null))
                 || other_signature.as_ref()==receipt.get("signature"));
-        let different=enabled && !empty && a!=b && !delivered;
+        let different=enabled && !empty && (a!=b || (name=="paths" && available && !winner_ready)) && !delivered;
         if enabled && !available {
             waiting=true;
             if let Some(chat)=selected {
@@ -183,8 +175,10 @@ pub(crate) fn request(link: &Value, flow: &Value) -> io::Result<Value> {
     if flow["phase"] == "conflict" { return Err(invalid("Le copie divergono: nessuna sovrascrittura automatica")); }
     let reverse = flow["newer"] == "target";
     if reverse && link["operation"] != "sync" { return Err(invalid("Direzione opposta al trasferimento previsto")); }
+    let mut scopes=link["scopes"].clone();
+    scopes["apps"]=json!(false);
     Ok(json!({"chat_id":link["entry"]["id"],"source_device_id":if reverse {&link["target"]} else {&link["source"]},
-      "device_id":if reverse {&link["source"]} else {&link["target"]},"operation":"send","scopes":link["scopes"],
+      "device_id":if reverse {&link["source"]} else {&link["target"]},"operation":"send","scopes":scopes,
       "modules":flow["modules"],"link_key":key(link)?,"generation":flow["generation"]}))
 }
 
@@ -275,7 +269,7 @@ mod tests {
         assert_eq!(missing["error"],"/root/project: Accesso negato");
     }
     #[test]
-    fn completed_delivery_survives_matching_without_claiming_apps_are_installed() {
+    fn completed_delivery_survives_matching_with_legacy_app_scope() {
         let root=std::env::temp_dir().join(format!("oaclis-delivery-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&root).unwrap();
         let source=json!({"sync_data":{
@@ -294,19 +288,19 @@ mod tests {
         environment::database(&root,"master:chat","transfer-save",Some(&record)).unwrap();
         remember_delivery(&root,&link,&mut flow).unwrap();
         match_modules(&link,&mut flow,Some(&source),Some(&target),"aligned",None);
-        assert_eq!(flow["phase"],"ready");
+        assert_eq!(flow["phase"],"aligned");
         assert_eq!(flow["modules"]["paths"]["changed"],false);
-        assert_eq!(flow["modules"]["apps"]["changed"],true);
-        assert_eq!(flow["modules"]["apps"]["target"],json!([]));
+        assert_eq!(flow["modules"]["apps"]["changed"],false);
+        assert!(flow["modules"]["apps"]["target"].is_null());
         assert!(flow["delivered"]["apps"].get("installed").is_none());
         record["results"]["apps"]=json!([{"installation":{"status":"completed"}}]);
         environment::database(&root,"master:chat","transfer-save",Some(&record)).unwrap();
         remember_delivery(&root,&link,&mut flow).unwrap();
         match_modules(&link,&mut flow,Some(&source),Some(&target),"aligned",None);
         assert_eq!(flow["phase"],"aligned");
-        assert_eq!(flow["delivered"]["apps"]["installed"],true);
+        assert!(flow["delivered"]["apps"].is_null());
         let mut unknown_target=flow.clone();
-        for name in ["paths","apps"] {unknown_target["delivered"][name]["target_before"]=Value::Null;}
+        unknown_target["delivered"]["paths"]["target_before"]=Value::Null;
         match_modules(&link,&mut unknown_target,Some(&source),Some(&json!({})),"aligned",None);
         assert_eq!(unknown_target["phase"],"aligned");
         let mut changed=source.clone();changed["sync_data"]["paths"]["items"][0]["sha256"]=json!("files-v2");
@@ -374,7 +368,7 @@ mod tests {
         let mut link=json!({"entry":{"id":"chat"},"source":"master","target":"peer","operation":"sync","scopes":{"chat":true,"paths":true,"apps":true}});
         let flow=json!({"phase":"ready","newer":"target","generation":"one"});
         let run=request(&link,&flow).unwrap();
-        assert_eq!(run["source_device_id"],"peer");assert_eq!(run["device_id"],"master");assert_eq!(run["operation"],"send");
+        assert_eq!(run["source_device_id"],"peer");assert_eq!(run["device_id"],"master");assert_eq!(run["scopes"]["apps"],false);assert_eq!(run["operation"],"send");
         link["operation"]=json!("send");assert!(request(&link,&flow).is_err());
         assert!(request(&link,&json!({"phase":"conflict"})).is_err());
     }

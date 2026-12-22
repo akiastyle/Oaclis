@@ -1,4 +1,4 @@
-// environment_setup.rs v1.20.278
+// environment_setup.rs v1.20.282
 //! Read-only environment identity, path policy and dependency fingerprints.
 use crate::{environment::Fingerprint,invalid,paths::validate_absolute};
 use serde_json::{Value,json};
@@ -36,7 +36,7 @@ pub(crate) fn project(path:&Path)->bool {
     if validate_absolute(path).is_err() || !unlinked(path) || path.components().count()<3 || ["/var/www","/var/www/html"].iter().any(|p|path==Path::new(p))
         || home().is_ok_and(|h|path==h) || path.parent()==Some(Path::new("/home")) {return false;}
     if ["/etc","/proc","/sys","/dev","/run","/usr","/bin","/lib","/boot"].iter().any(|p|path.starts_with(p)) {return false;}
-    if path.components().any(|p|[".ssh",".codex",".agents",".config",".cache",".local",".git",".aws",".npm",".nvm",".cargo",".rustup",".venv","venv","node_modules","target","site-packages","__pycache__"].iter().any(|n|p.as_os_str()==*n)) {return false;}
+    if path.components().any(|p|[".ssh",".codex",".agents",".config",".cache",".local",".git",".aws",".npm",".nvm",".cargo",".rustup",".venv","venv","node_modules","target","site-packages","__pycache__"].iter().any(|n|p.as_os_str()==*n) || p.as_os_str().to_str().is_some_and(|n|n.starts_with(".venv-")||n.starts_with("venv-"))) {return false;}
     fs::read_dir(path).is_ok() && path.join(".").metadata().is_ok()
 }
 pub(crate) fn minimal(mut paths:Vec<PathBuf>)->Vec<PathBuf> {paths.sort();paths.dedup();let all=paths.clone();paths.retain(|p|!all.iter().any(|a|a!=p && p.starts_with(a)));paths}
@@ -45,7 +45,7 @@ pub(crate) fn walk(root:&Path,limit:usize,include:impl Fn(&Path)->bool)->io::Res
     while let Some((directory,depth))=pending.pop(){
         for path in entries(&directory)? {
             let meta=path.symlink_metadata()?;if meta.file_type().is_symlink(){continue;}
-            if meta.is_dir(){if depth<5 && !SKIP.iter().any(|n|path.file_name().is_some_and(|v|v==*n)){pending.push((path,depth+1));}}
+            if meta.is_dir(){if depth<5 && !SKIP.iter().any(|n|path.file_name().is_some_and(|v|v==*n)) && !path.file_name().and_then(|v|v.to_str()).is_some_and(|n|n.starts_with(".venv-")||n.starts_with("venv-")){pending.push((path,depth+1));}}
             else if meta.is_file() && include(&path){files.push(path);if files.len()>=limit{return Ok(files);}}
         }
     }Ok(files)

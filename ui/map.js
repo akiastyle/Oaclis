@@ -1,4 +1,4 @@
-// map.js v4.137.3700
+// map.js v4.137.3708
 "use strict";
 // Shared controller state and API helpers are defined in app.js.
 
@@ -15,9 +15,9 @@ function updateBadgeMotion(marker, connection) {
   const current = active || data.job?.chat_id === connection.entry.id && data.job?.source_device_id === connection.source ? data.job : data.transfers?.[key] || {};
   const matches = (active || !current.device_id || current.device_id === connection.target) && (!current.generation || !connection.flow?.generation || current.generation === connection.flow.generation);
   const starting = marker.playPending || connection.flow?.requested === true;
-  const modules = starting ? Object.fromEntries(["chat", "paths", "apps"].map(name => [name, { changed: connection.scopes?.[name] !== false && connection.flow?.modules?.[name]?.changed !== false, progress: 0 }])) : matches ? current.module_progress || {} : {};
+  const modules = starting ? Object.fromEntries(["chat", "paths"].map(name => [name, { changed: connection.scopes?.[name] !== false && connection.flow?.modules?.[name]?.changed !== false, progress: 0 }])) : matches ? current.module_progress || {} : {};
   const changed = Object.values(modules).some(module => module.changed === true);
-  const checking = connection.flow?.phase === 'checking' || data.app_checks?.[key]?.status === 'pending' || !(data.checks_paused ?? data.paused) && data.analyses?.[key]?.status === 'pending';
+  const checking = connection.flow?.phase === 'checking' || !(data.checks_paused ?? data.paused) && data.analyses?.[key]?.status === 'pending';
   const unfinished = Object.values(modules).some(module => module.changed === true && module.progress < 1);
   const remote = connection.source === 'master' ? connection.target : connection.source;
   const paused = changed && unfinished && (data.paused || current.status === 'paused' || current.status === 'failed' && connection.flow?.phase === 'failed' || data.connections[remote] === 'offline');
@@ -402,7 +402,7 @@ function drawChatLink(connection, index, lane = 0, existing = null) {
   marker.style.color = appearance(connection.entry).color || "var(--ink)";
   if (!existing) {
     $("#nodes").prepend(layer);
-    marker.badgeMotion = new OaclisBadgeMotion(marker, { chat:icons.chat, paths:icons.folder, apps:icons.box });
+    marker.badgeMotion = new OaclisBadgeMotion(marker, { chat:icons.chat, paths:icons.folder });
   }
   updateBadgeMotion(marker, connection);
   const path = layer.querySelector(".connection-lines > path");
@@ -942,7 +942,7 @@ function renderConnections() {
 
 async function selectChat(entry, targetId, operation = "copy") {
   const association = { source: sourceId, target: targetId, operation, entry: { id: entry.id, name: entry.name },
-    scopes: data.chat_settings?.[entry.id]?.scopes || { chat: true, paths: true, apps: true }, transfer_pending: operation!=="console" };
+    scopes: data.chat_settings?.[entry.id]?.scopes || { chat: true, paths: true, apps: false }, transfer_pending: operation!=="console" };
   try {
     await saveLinkChange(async () => {
       chatLinks = await api("links/save", association);

@@ -1,4 +1,4 @@
-// environment.rs v1.21.821
+// environment.rs v1.24.897
 //! Chat environment analysis and destination preparation, independent of the UI.
 use crate::{
     devices::{self, Device},
@@ -31,7 +31,7 @@ impl Default for Scopes {
         Self {
             chat: true,
             paths: true,
-            apps: true,
+            apps: false,
         }
     }
 }
@@ -82,7 +82,7 @@ pub struct Manifest {
     pub fingerprints: Vec<Fingerprint>,
 }
 impl Manifest {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate_paths(&self) -> io::Result<()> {
         for p in [&self.home, &self.codex_root] {
             validate_absolute(p)?;
         }
@@ -93,6 +93,10 @@ impl Manifest {
                 return Err(invalid("Radice del progetto non valida"));
             }
         }
+        Ok(())
+    }
+    pub fn validate(&self) -> io::Result<()> {
+        self.validate_paths()?;
         const PACKAGES: &[&str] = &[
             "cargo",
             "rustc",
@@ -253,7 +257,7 @@ pub fn forward()->io::Result<()>{
 }
 pub fn analyze(device: Option<&Device>, path: &str, chat: &str) -> io::Result<Manifest> {
     let manifest:Manifest=serde_json::from_value(request(device,"analyze",json!({"path":path,"chat_id":chat}))?).map_err(io::Error::other)?;
-    manifest.validate()?;Ok(manifest)
+    manifest.validate_paths()?;Ok(manifest)
 }
 pub fn fresh(device: Option<&Device>, manifest: &Manifest) -> io::Result<bool> {
     manifest.validate()?;Ok(request(device,"verify",serde_json::to_value(&manifest.fingerprints)?)?["fresh"]==true)
@@ -265,17 +269,31 @@ fn digest(value: &impl Serialize) -> io::Result<String> {
         .collect())
 }
 
-fn paths_command(device: &Device, list: &Path, incoming: bool, source: &Path, target: &Path) -> std::process::Command {
+const PROJECT_EXCLUDES: &[&str] = &[".git", ".ssh", ".codex", "node_modules", "target", "__pycache__", ".venv", "venv", ".venv-*", "venv-*", ".cache", ".config", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox",
+    "gpg*.txt", ".env", ".env.*", ".htaccess", ".oaclis-*", "*.pem", "*.key", "*.pyc"];
+
+pub(crate) fn project_links(path:&Path) -> io::Result<Vec<u8>> {
+    let mut command=std::process::Command::new("find");
+    command.arg("--").arg(path).arg("(");
+    for (index,pattern) in PROJECT_EXCLUDES.iter().enumerate() {
+        if index>0 { command.arg("-o"); }
+        command.args(["-name",pattern]);
+    }
+    // Only preserve links found in paths rsync can actually transfer.
+    Ok(command.args([")","-prune","-o","-type","l","-printf","%y\\0%P\\0"]).output()?.stdout)
+}
+
+fn paths_command(device: &Device, list: &Path, incoming: bool, source: &Path, target: &Path, protected: &[String]) -> std::process::Command {
     let mut command = std::process::Command::new("rsync");
     command.args(["--recursive", "--links", "--safe-links", "--times", "--omit-dir-times",
         "--relative", "--no-implied-dirs", "--from0", "--info=progress2,name0", "--outbuf=L",
         "--partial", "--partial-dir=.oaclis-rsync", "--timeout=30", "--secluded-args"])
         .arg("--files-from").arg(list).arg("--rsh").arg(crate::ssh::OPTIONS);
     // Preserve the existing project exclusions without enumerating or comparing files ourselves.
-    for pattern in [".git", ".ssh", ".codex", "node_modules", "target", "__pycache__", ".venv", "venv",
-        "gpg*.txt", ".env", ".env.*", ".htaccess", ".oaclis-*", "*.pem", "*.key", "*.pyc"] {
+    for pattern in PROJECT_EXCLUDES {
         command.arg(format!("--exclude={pattern}"));
     }
+    for path in protected { command.arg(format!("--exclude=/{path}")); }
     command.arg("--");
     let source = format!("{}/", source.display().to_string().trim_end_matches('/'));
     let target = format!("{}/", target.display().to_string().trim_end_matches('/'));
@@ -284,18 +302,41 @@ fn paths_command(device: &Device, list: &Path, incoming: bool, source: &Path, ta
     command
 }
 
+// Keep existing destination links, including shared project directories, out of rsync's writes.
+fn destination_links(device: &Device, incoming: bool, root:&Path, relative:&Path) -> io::Result<Vec<String>> {
+    let path=root.join(relative);
+    let output=if incoming {
+        project_links(&path)?
+    } else {
+        crate::ssh::file(device,&json!({"operation":"list","target":path,"links_only":true}))?
+    };
+    let mut links=Vec::new();
+    for pair in output.split(|b|*b==0).collect::<Vec<_>>().chunks_exact(2) {
+        if pair[0]!=b"l" || pair[1].is_empty() {continue;}
+        let path=relative.join(std::str::from_utf8(pair[1]).map_err(io::Error::other)?);
+        if !path.components().all(|c|matches!(c,std::path::Component::Normal(_))) {return Err(invalid("Link destinatario non valido"));}
+        let pattern=path.to_str().ok_or_else(||invalid("Percorso non UTF-8"))?
+            .replace('[',"[[]").replace('*',"[*]").replace('?',"[?]");
+        links.push(pattern);
+    }
+    Ok(links)
+}
+
 fn transfer_paths(device: &Device, paths: &[PathBuf], incoming: bool, state: &Path, source: &Path, target: &Path,
     notify: &mut impl FnMut(Value)) -> io::Result<()> {
     if paths.is_empty() { return Ok(()); }
     device.validate()?;
     let mut list = staging::StagedFile::new(state)?;
+    let mut protected=Vec::new();
     for path in paths {
         validate_absolute(path)?;
-        list.file.write_all(path.strip_prefix(source).map_err(io::Error::other)?.as_os_str().as_encoded_bytes())?;
+        let relative=path.strip_prefix(source).map_err(io::Error::other)?;
+        protected.extend(destination_links(device,incoming,target,relative)?);
+        list.file.write_all(relative.as_os_str().as_encoded_bytes())?;
         list.file.write_all(b"/\0")?;
     }
     list.file.flush()?;
-    let mut command = paths_command(device, &list.path, incoming, source, target);
+    let mut command = paths_command(device, &list.path, incoming, source, target, &protected);
     crate::state_transport::log(format!("{}: trasferimento file avviato",device.name));
     let result = crate::progress::run(&mut command, &mut |mut event| {
         if let crate::progress::Event::Transferring { percent, .. } = &mut event { *percent = (*percent).min(99); }
@@ -316,7 +357,7 @@ pub fn execute(
     mut prepare_path: impl FnMut(Option<&Device>, &Path) -> io::Result<()>,
     mut notify: impl FnMut(Value),
 ) -> io::Result<Value> {
-    manifest.validate()?;
+    if scopes.apps { manifest.validate()?; } else { manifest.validate_paths()?; }
     rules::ensure_local(state)?;
     let target_device = if incoming { None } else { Some(device) };
     let mut results = Vec::new();
@@ -335,7 +376,7 @@ pub fn execute(
     target_manifest.configs.clear();
     target_manifest.plugins.clear();
     target_manifest.fingerprints.clear();
-    target_manifest.validate()?;
+    if scopes.apps { target_manifest.validate()?; } else { target_manifest.validate_paths()?; }
     if scopes.paths {
         for path in &target_paths { prepare_path(target_device, path)?; }
         let (home_paths, absolute_paths): (Vec<_>, Vec<_>) = manifest.paths.iter().cloned().partition(|p| p.starts_with(&manifest.home));
@@ -474,6 +515,8 @@ mod tests {
         fs::write(first.join("file"),"new source content").unwrap();
         fs::write(second.join("file"),"second source").unwrap();
         fs::write(first.join(".env"),"secret").unwrap();
+        fs::create_dir(first.join(".venv-patty-c")).unwrap();
+        fs::write(first.join(".venv-patty-c/python"),"local environment").unwrap();
         let target = destination.join(first.strip_prefix("/").unwrap());
         fs::create_dir_all(&target).unwrap();
         fs::write(target.join("file"),"old").unwrap();
@@ -481,14 +524,18 @@ mod tests {
         fs::create_dir(target.join("linked")).unwrap();
         fs::write(target.join("linked/keep"),"remote data").unwrap();
         std::os::unix::fs::symlink(target.join("linked"), first.join("linked")).unwrap();
+        fs::create_dir(first.join("shared")).unwrap();
+        fs::write(first.join("shared/file"),"source").unwrap();
+        std::os::unix::fs::symlink(target.join("linked"),target.join("shared")).unwrap();
         let mut list = staging::StagedFile::new(&root).unwrap();
         for path in [&first,&second] {list.file.write_all(path.strip_prefix("/").unwrap().as_os_str().as_encoded_bytes()).unwrap();list.file.write_all(b"/\0").unwrap();}
         list.file.flush().unwrap();
         let device = Device {id:"fixture".into(),name:"Fixture".into(),ssh_alias:"fixture".into()};
-        let command = paths_command(&device,&list.path,false,Path::new("/"),Path::new("/"));
+        let protected=destination_links(&device,true,&destination,first.strip_prefix("/").unwrap()).unwrap();
+        let command = paths_command(&device,&list.path,false,Path::new("/"),Path::new("/"),&protected);
         let args: Vec<_> = command.get_args().map(|a|a.to_owned()).collect();
         assert!(!args.iter().any(|a|a=="--delete" || a=="--checksum"));
-        let incoming = paths_command(&device,&list.path,true,Path::new("/"),Path::new("/"));
+        let incoming = paths_command(&device,&list.path,true,Path::new("/"),Path::new("/"),&[]);
         let reverse: Vec<_> = incoming.get_args().map(|a|a.to_string_lossy().into_owned()).collect();
         assert_eq!(&reverse[reverse.len()-2..], &["fixture:/", "/"]);
         // Exercise the identical rsync arguments against isolated local directories.
@@ -501,7 +548,10 @@ mod tests {
         assert_eq!(fs::read_to_string(target.join("keep")).unwrap(),"destination only");
         assert_eq!(fs::read_to_string(target.join("linked/keep")).unwrap(),"remote data");
         assert!(target.join("linked").symlink_metadata().unwrap().is_dir());
+        assert!(target.join("shared").symlink_metadata().unwrap().is_symlink());
+        assert!(!target.join("linked/file").exists());
         assert!(!target.join(".env").exists());
+        assert!(!target.join(".venv-patty-c").exists());
         assert_eq!(fs::read_to_string(destination.join(second.strip_prefix("/").unwrap()).join("file")).unwrap(),"second source");
         let mapped_destination = root.join("mapped destination");
         fs::create_dir(&mapped_destination).unwrap();
@@ -510,7 +560,7 @@ mod tests {
         list.file.seek(SeekFrom::Start(0)).unwrap();
         list.file.write_all(b"first project/\0").unwrap();
         list.file.flush().unwrap();
-        let mapped_command = paths_command(&device,&list.path,false,&root,&mapped_destination);
+        let mapped_command = paths_command(&device,&list.path,false,&root,&mapped_destination,&[]);
         let args: Vec<_> = mapped_command.get_args().map(|a|a.to_owned()).collect();
         let mut local = std::process::Command::new("rsync");
         local.args(&args[..args.len()-1]).arg(&mapped_destination);

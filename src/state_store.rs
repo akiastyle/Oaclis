@@ -1,4 +1,4 @@
-// state_store.rs v2.43.1441
+// state_store.rs v2.43.1448
 //! Oaclis metadata: one in-process owner, memory reads and atomic JSON persistence.
 use crate::{invalid, staging};
 use serde::{Deserialize, Serialize};
@@ -374,7 +374,7 @@ pub(crate) fn scopes(record: &Presentation) -> Value {
         .map(|&name| {
             (
                 name.to_owned(),
-                json!(match &record.sync[name]["enabled"] {
+                json!(name != "apps" && match &record.sync[name]["enabled"] {
                     Value::Null => !record.sync[name]
                         .as_object()
                         .is_some_and(|v| v.contains_key("enabled")),
@@ -455,7 +455,7 @@ fn read_operation(config: &Path, state: &State, key: &str, operation: &str) -> i
                 .appearance
                 .get(&format!("chat:{chat}"))
                 .map(|record| scopes(record))
-                .unwrap_or(json!({"chat":true,"paths":true,"apps":true}));
+                .unwrap_or(json!({"chat":true,"paths":true,"apps":false}));
             Ok(result)
         }
         "inventory-list" | "inventory-get" | "preparation-get" | "status-read" => {
@@ -513,7 +513,7 @@ pub(crate) fn set_scopes(record: &mut Presentation, value: &Value) -> io::Result
         return Err(invalid("Moduli non validi"));
     }
     for module in MODULES {
-        record.sync[module]["enabled"] = json!(u8::from(value[module] == true));
+        record.sync[module]["enabled"] = json!(u8::from(module != "apps" && value[module] == true));
     }
     Ok(())
 }
@@ -660,6 +660,7 @@ fn write_operation(
                 };
                 if matched && operation == "chat-scopes" {
                     link["scopes"] = value.clone();
+                    link["scopes"]["apps"] = json!(false);
                 }
                 !matched || !matches!(operation, "device-forget" | "chat-hide")
             });

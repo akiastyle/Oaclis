@@ -1,4 +1,4 @@
-/* badge-motion.css v1.0.146 */
+/* badge-motion.css v1.0.149 */
 :root {
   --badge-action-radius: 52px;
   --badge-ring-gap: 2px;
@@ -37,9 +37,8 @@
 .badge-gauges,.badge-check { position:absolute; width:120px; height:120px; left:calc(50% - 60px); top:calc(50% - 60px); overflow:visible; z-index:1; }
 .badge-motion [data-module="chat"]{--badge-order:0;--badge-progress:var(--badge-chat-progress,0)}
 .badge-motion [data-module="paths"]{--badge-order:1;--badge-progress:var(--badge-paths-progress,0)}
-.badge-motion [data-module="apps"]{--badge-order:2;--badge-progress:var(--badge-apps-progress,0)}
 .badge-motion [data-module]{--badge-delay:calc(var(--badge-order) * var(--badge-stagger));color:color-mix(in srgb,var(--badge-progress-start) calc((1 - var(--badge-progress)) * 100%),var(--badge-progress-end) calc(var(--badge-progress) * 100%))}
-.motion-badge[data-motion-phase="finishing"] .badge-motion [data-module]{--badge-delay:calc((2 - var(--badge-order)) * var(--badge-stagger))}
+.motion-badge[data-motion-phase="finishing"] .badge-motion [data-module]{--badge-delay:calc((1 - var(--badge-order)) * var(--badge-stagger))}
 .badge-ring { transition:none; transform-origin:60px 60px; transform:scale(.45); opacity:0; }
 .badge-ring circle { fill:none; stroke-width:var(--badge-ring-width); vector-effect:non-scaling-stroke; transition:none; }
 .badge-track { stroke:var(--badge-track-color); }

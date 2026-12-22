@@ -1,4 +1,4 @@
-// transfer_job.rs v2.30.1693
+// transfer_job.rs v2.30.1778
 //! Executes an authorized transfer; independent of routes and scheduling.
 use crate::{catalog::{local as catalog,remote as remote_catalog},devices,environment,invalid,rules};
 use serde_json::{Value,json};
@@ -125,17 +125,18 @@ pub(crate) fn start(v: Value, codex: &Path, config: &Path, job: &Arc<Mutex<Value
     } else {
         None
     };
-    let scopes: environment::Scopes = v
+    let mut scopes: environment::Scopes = v
         .get("scopes")
         .cloned()
         .map(serde_json::from_value)
         .transpose()
         .map_err(io::Error::other)?
         .unwrap_or_default();
+    if chat.is_some() { scopes.apps = false; }
     if rule.is_none() && !scopes.any() {
         return Err(invalid("Seleziona almeno una categoria"));
     }
-    let manifest = if let Some(chat) = &chat && (scopes.paths || scopes.apps) {
+    let manifest = if let Some(chat) = &chat && scopes.paths {
         let source = v["source_device_id"].as_str().unwrap_or("master");
         let key = environment::key(source, chat["id"].as_str().unwrap())?;
         let mut cached = environment::database(&config, &key, "analysis-get", None)?;
@@ -149,17 +150,11 @@ pub(crate) fn start(v: Value, codex: &Path, config: &Path, job: &Arc<Mutex<Value
         let manifest: environment::Manifest =
             serde_json::from_value(cached["manifest"].clone())
                 .map_err(io::Error::other)?;
-        manifest.validate()?;
-        if scopes.apps && environment::database(&config,&key,"inventory-get",None)?["status"] != "ready" {
-            return Err(invalid("Attendi il rilevamento delle app sulla sorgente"));
-        }
+        manifest.validate_paths()?;
         Some(manifest)
     } else {
         None
     };
-    let app_inventory=if scopes.apps {
-        if let Some(chat)=&chat {environment::database(config,&environment::key(v["source_device_id"].as_str().unwrap_or("master"),chat["id"].as_str().unwrap())?,"inventory-get",None)?} else {Value::Null}
-    } else {Value::Null};
     let remote = if let Some(chat) = &chat
         && scopes.chat
     {
@@ -206,10 +201,10 @@ pub(crate) fn start(v: Value, codex: &Path, config: &Path, job: &Arc<Mutex<Value
     pending["module_progress"] = json!({
         "chat":{"changed":scopes.chat,"progress":0.0},
         "paths":{"changed":scopes.paths && manifest.as_ref().is_some_and(|m|!m.paths.is_empty()),"progress":0.0},
-        "apps":{"changed":scopes.apps,"progress":0.0}
+        "apps":{"changed":false,"progress":0.0}
     });
     if v["modules"].is_object() {
-        for name in ["chat","paths","apps"] {
+        for name in ["chat","paths"] {
             pending["module_progress"][name]["changed"]=json!(v["modules"][name]["enabled"]==true && v["modules"][name]["changed"]==true);
         }
     }
@@ -235,51 +230,22 @@ pub(crate) fn start(v: Value, codex: &Path, config: &Path, job: &Arc<Mutex<Value
             } else {
                 let chat = chat.unwrap();
                 fs::create_dir_all(&state)?;
-                let mut installation_inventory=app_inventory.clone();
-                installation_inventory["paths_pending"]=json!(scopes.paths);
-                let path_status=format!("environment-{}-{}-apps",device.id,chat["id"].as_str().unwrap());
-                let target=if incoming {None} else {Some(&device)};
-                if scopes.paths && scopes.apps {
-                    match environment::request(target,"paths-status",json!({"id":path_status,"status":"pending"})) {
-                        Ok(_) => installation_inventory["paths_status"]=json!(path_status),
-                        // Older clients keep their existing installer until explicitly updated.
-                        Err(error) if error.to_string().contains("Operazione ambiente non valida") => crate::state_transport::log("File e percorsi: stato non disponibile su questo device".into()),
-                        Err(error) => return Err(error),
-                    }
-                }
+                let project_state=state.join(format!("environment-{}-{}",device.id,chat["id"].as_str().unwrap()));
                 thread::scope(|scope| -> io::Result<Value> {
-                let mut workers = Vec::new();
-                for (module, enabled) in [("paths",scopes.paths),("apps",scopes.apps)] {
-                    if !enabled {continue;}
-                    let device = &device;
-                    let manifest = &manifest;
-                    let app_inventory = &installation_inventory;
-                    let v = &v;
-                    let state = &state;
-                    let chat = &chat;
-                    let job = &job;
-                    let path_status = &path_status;
-                    workers.push((module, scope.spawn(move || -> io::Result<Value> {
-                        let selected = environment::Scopes {chat:false,paths:module=="paths",apps:module=="apps"};
-                        let mut result = environment::execute(
-                            device,manifest.as_ref().unwrap(),app_inventory,selected,incoming,
-                            v["operation"].as_str().unwrap_or("copy"),
-                            &state.join(format!("environment-{}-{}{}",device.id,chat["id"].as_str().unwrap(),if module == "apps" { "-apps" } else { "" })),
-                            |target,path| crate::path_access::ensure(target,path,job),
-                            |progress| module_event(job,module,progress),
-                        );
-                        if module=="paths" && app_inventory["paths_status"].is_string() {
-                            if let Err(error)=environment::request(if incoming {None} else {Some(device)},"paths-status",json!({"id":path_status,"status":if result.is_ok(){"completed"}else{"failed"}})) {
-                                if result.is_ok() {result=Err(error);} else {crate::state_transport::log(format!("File e percorsi: aggiornamento stato non riuscito {error}"));}
-                            }
-                        }
-                        match &result {
-                            Ok(_) => module_event(job,module,json!({"event":{"phase":"completed"}})),
-                            Err(error) => job.lock().unwrap()["module_progress"][module]["error"] = json!(error.to_string()),
-                        }
-                        result
-                    })));
-                }
+                let paths_worker = manifest.as_ref().map(|manifest| scope.spawn(|| {
+                    let result = environment::execute(
+                        &device,manifest,&Value::Null,scopes,incoming,
+                        v["operation"].as_str().unwrap_or("copy"),
+                        &project_state,
+                        |target,path| crate::path_access::ensure(target,path,&job),
+                        |progress| module_event(&job,"paths",progress),
+                    );
+                    match &result {
+                        Ok(_) => module_event(&job,"paths",json!({"event":{"phase":"completed"}})),
+                        Err(error) => job.lock().unwrap()["module_progress"]["paths"]["error"] = json!(error.to_string()),
+                    }
+                    result
+                }));
                 let chat_result = (|| -> io::Result<Value> {
                 if !scopes.chat { return Ok(Value::Null); }
                 let source = Path::new(chat["path"].as_str().unwrap());
@@ -350,14 +316,11 @@ pub(crate) fn start(v: Value, codex: &Path, config: &Path, job: &Arc<Mutex<Value
                         errors.push(format!("Chat: {error}"));
                     }
                 }
-                for (module, worker) in workers {
+                if let Some(worker) = paths_worker {
                     match worker.join().unwrap_or_else(|_| Err(io::Error::other("Worker interrotto"))) {
-                        Ok(value) => results[module] = value,
-                        Err(error) => errors.push(format!("{module}: {error}")),
+                        Ok(value) => results["paths"] = value,
+                        Err(error) => errors.push(format!("paths: {error}")),
                     }
-                }
-                if installation_inventory["paths_status"].is_string() {
-                    if let Err(error)=environment::request(target,"paths-status",json!({"id":path_status,"status":"remove"})) {crate::state_transport::log(format!("File e percorsi: rimozione stato temporaneo non riuscita {error}"));}
                 }
                 if errors.is_empty() { Ok(results) } else { Err(io::Error::other(errors.join("; "))) }
                 })

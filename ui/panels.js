@@ -1,4 +1,4 @@
-// panels.js v3.144.2990
+// panels.js v4.145.3022
 "use strict";
 // Shared controller state and API helpers are defined in app.js.
 
@@ -100,8 +100,8 @@ function bindAppearanceFields(panel) {
 
 function scopeFields(scopes = {}, entry = {}) {
   return OaclisSettings.html('<div class="scope-tools" role="group" aria-label="Cosa sincronizzare">') +
-    [["chat", "chat", "Chat"], ["paths", "folder", OaclisSettings.text("Percorsi")], ["apps", "box", OaclisSettings.text("App, plugin e configurazioni")]].map(([scope, icon, label]) =>
-      '<div class="scope-row"><button type="button" class="scope-toggle" data-scope="' + scope + '" aria-pressed="' + (scopes[scope] !== false) + '" aria-label="' + label + '" title="' + label + '"><svg viewBox="0 0 24 24" aria-hidden="true">' + icons[icon] + '</svg></button><div class="scope-detail" data-detail="' + scope + '" tabindex="0" aria-label="' + label + '"></div><button type="button" class="icon-button" data-refresh="' + scope + '" aria-label="Aggiorna ' + label + '" title="Aggiorna ' + label + ('">' + OaclisIcon('refresh') + '</button></div>')).join("") + '</div>';
+    [["chat", "chat", "Chat"], ["paths", "folder", OaclisSettings.text("Percorsi")]].map(([scope, icon, label]) =>
+      '<div class="scope-row"><button type="button" class="scope-toggle" data-scope="' + scope + '" aria-pressed="' + (scopes[scope] !== false) + '" aria-label="' + label + '" title="' + label + '"><svg viewBox="0 0 24 24" aria-hidden="true">' + icons[icon] + '</svg></button><div class="scope-detail" data-detail="' + scope + '" tabindex="0" aria-label="' + label + '"></div><button type="button" class="icon-button" data-refresh="' + scope + '" aria-label="Aggiorna ' + label + '" title="Aggiorna ' + label + ('">' + OaclisIcon('refresh') + '</button></div>')).join("") + '<div class="scope-row"><span class="scope-toggle" title="'+OaclisSettings.text('Programmi disponibili')+'">'+OaclisIcon('box')+'</span><div class="scope-detail" data-detail="programs"></div></div></div>';
 }
 
 function activityState(entry, origin, scope) {
@@ -110,7 +110,7 @@ function activityState(entry, origin, scope) {
   const job = data.job?.chat_id === entry.id ? data.job : data.transfers?.[key] || {};
   const transferring = job.chat_id === entry.id && job.source_device_id === origin &&
     (scope === "all" || job.scopes?.[scope] === true);
-  const checking = (scope === "paths" || scope === "all") && analysis.status === "pending" || (scope === "apps" || scope === "all") && data.app_checks?.[key]?.status === "pending";
+  const checking = (scope === "paths" || scope === "all") && analysis.status === "pending";
   const busy = !data.paused && transferring && job === data.job && job.status === "running" || checking;
   return { state: busy ? "busy" : "idle", label: checking ? OaclisSettings.text("Check in corso") : OaclisSettings.text("Sincronizzazione in corso") };
 }
@@ -139,17 +139,6 @@ function updateScopeText(box, lines) {
   return true;
 }
 
-function appCheckLines(check) {
-  const label = item => (item.kind === "skill" ? "Skill · " : item.kind === "plugin" ? "Plugin · " : "") + item.label + (item.version ? " " + item.version : "");
-  if (!check || check.status === "missing") return [OaclisSettings.text("Requisiti non ancora rilevati")];
-  if (check.status === "waiting") return [OaclisSettings.text("In attesa dei percorsi da analizzare")];
-  if (check.status === "pending") return [OaclisSettings.text("Rilevamento requisiti in corso…")];
-  if (["failed", "unavailable"].includes(check.status)) return [check.error];
-  const lines = (check.requirements || []).map(label);
-  lines.push(...(check.configs || []).map(config => config.service + " · " + config.path));
-  return lines.length ? lines : [OaclisSettings.text("Nessuna app aggiuntiva individuata")];
-}
-
 function renderScopeDetails(panel, entry) {
   panel.scopeEntry = entry;
   const scopes = data.chat_settings?.[entry.id]?.scopes;
@@ -174,14 +163,15 @@ function renderScopeDetails(panel, entry) {
     return path + (Number.isFinite(size?.bytes) ? " · " + (size.bytes / 1048576).toLocaleString("it-IT", { maximumFractionDigits: 2 }) + " MB" : size?.error ? OaclisSettings.text(" · Dimensione non disponibile: ") + size.error : "");
   });
   write("paths", paths, OaclisSettings.text("Nessun percorso individuato"));
-  changed = updateScopeText(panel.querySelector('[data-detail="apps"]'), appCheckLines(data.app_checks?.[origin + ":" + entry.id])) || changed;
-  for (const scope of ["chat", "paths", "apps"]) {
+  const programs = data.device_runtime?.[origin]?.programs;
+  changed = updateScopeText(panel.querySelector('[data-detail="programs"]'), [Array.isArray(programs) ? programs.join(" · ") || OaclisSettings.text("Nessun risultato.") : OaclisSettings.text("Non disponibile")]) || changed;
+  for (const scope of ["chat", "paths"]) {
     const row = panel.querySelector('[data-detail="' + scope + '"]').parentElement;
     const refresh = row.querySelector('[data-refresh]');
-    const pending = scope === 'apps' ? data.app_checks?.[origin + ":" + entry.id]?.status === 'pending' : scope === 'paths' && result.status === 'pending';
+    const pending = scope === 'paths' && result.status === 'pending';
     if (panel.manualRefresh?.[scope] && !pending) {
       panel.manualRefresh[scope] = false;
-      const error = scope === "apps" ? data.app_checks?.[origin + ":" + entry.id]?.error : result.error || preparation?.paths?.find(item => item.error)?.error;
+      const error = result.error || preparation?.paths?.find(item => item.error)?.error;
       if (error) notice(chatLabel(entry) + " · " + OaclisSettings.text("Operazione non riuscita") + "\n" + error.split("\n")[0]);
     }
     if (refresh&&refresh.disabled!==pending) refresh.disabled = pending;
@@ -195,6 +185,7 @@ function renderScopeDetails(panel, entry) {
 }
 
 async function saveChatScopes(entry, scopes, origin = sourceId || "master") {
+  scopes.apps = false;
   const result = await saveLinkChange(() => api("scopes", { source_device_id: origin, chat_id: entry.id, scopes }));
   data.chat_settings = result.preferences; chatLinks = result.links;
   if (link?.entry.id === entry.id) link.scopes = scopes;
@@ -522,9 +513,8 @@ function editChat(entry, anchor, origin = sourceId || "master", connection = nul
         if (!fresh) throw new Error(OaclisSettings.text("Chat non trovata sul dispositivo"));
         renderScopeDetails(panel, fresh);
       } else {
-        const result = await api(scope === 'apps' ? "app-check" : "analyze", { source_device_id: origin, chat_id: entry.id, force: true });
-        const collection = scope === 'apps' ? 'app_checks' : 'analyses';
-        data[collection] ??= {}; data[collection][origin + ":" + entry.id] = result;
+        const result = await api("analyze", { source_device_id: origin, chat_id: entry.id, force: true });
+        data.analyses ??= {}; data.analyses[origin + ":" + entry.id] = result;
         panel.manualRefresh ??= {}; panel.manualRefresh[scope] = true;
         renderScopeDetails(panel, panel.scopeEntry);
       }

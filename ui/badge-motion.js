@@ -1,7 +1,7 @@
-// badge-motion.js v1.7.139
+// badge-motion.js v1.7.143
 /* Passive presentation only: no network, storage, timers for progress or transfer decisions. */
 (function () {
-  const names = ['chat', 'paths', 'apps'];
+  const names = ['chat', 'paths'];
   class BadgeMotion {
     constructor(host, symbols) {
       this.host = host; this.phase = null; this.signature = null; this.active = false;
@@ -14,7 +14,7 @@
       this.surface.innerHTML = '<svg class="badge-gauges" viewBox="0 0 120 120" aria-hidden="true">' + names.map((name, index) => {
         const r = radius + gap + width / 2 + index * (gap + width);
         return `<g class="badge-ring" data-module="${name}"><circle class="badge-track" cx="60" cy="60" r="${r}"/><circle class="badge-fill" cx="60" cy="60" r="${r}" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></g>`;
-      }).join('') + '</svg><svg class="badge-check" viewBox="0 0 120 120" aria-hidden="true"><path d="M109.5 46.7 A51.3 51.3 0 0 1 109.5 73.3"/></svg><div class="badge-modules">' + names.map(name => `<span class="badge-module" data-module="${name}" title="${{chat:'Chat',paths:'Percorsi',apps:'App'}[name]}"><svg viewBox="0 0 24 24" aria-hidden="true">${symbols[name]}</svg></span>`).join('') + '</div>';
+      }).join('') + '</svg><svg class="badge-check" viewBox="0 0 120 120" aria-hidden="true"><path d="M109.5 46.7 A51.3 51.3 0 0 1 109.5 73.3"/></svg><div class="badge-modules">' + names.map(name => `<span class="badge-module" data-module="${name}" title="${{chat:'Chat',paths:'Percorsi'}[name]}"><svg viewBox="0 0 24 24" aria-hidden="true">${symbols[name]}</svg></span>`).join('') + '</div>';
       host.prepend(this.surface);
       this.rings = Object.fromEntries(names.map(name => [name, this.surface.querySelector('.badge-ring[data-module="' + name + '"]')]));
       this.icons = Object.fromEntries(names.map(name => [name, this.surface.querySelector('.badge-module[data-module="' + name + '"]')]));
