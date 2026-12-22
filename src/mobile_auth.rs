@@ -1,4 +1,4 @@
-// mobile_auth.rs v1.56.849
+// mobile_auth.rs v1.56.861
 //! Local mobile authority: QR-bound keys, chat grants and signed, non-replayable requests.
 use crate::invalid;
 use ring::{hmac, rand::{SecureRandom, SystemRandom}, signature};
@@ -57,7 +57,7 @@ pub(crate) fn at(config:&Path)->io::Result<Arc<Store>> {
     let store=Arc::new(Store{file,settings:RwLock::new(Arc::new(settings)),writer:Mutex::new(()),epoch:random()?,seen:Mutex::new(BTreeMap::new()),last_time:AtomicU64::new(now())});
     stores.insert(config,store.clone());Ok(store)
 }
-/// Only previously copied chats may be offered by a paired backup; a null proof means its copy diverged.
+/// Offer a paired backup with a chat already synchronized to it.
 pub(crate) fn backup_profiles(config:&Path)->io::Result<BTreeMap<String,BTreeMap<String,Option<String>>>> {
     let mut profiles=BTreeMap::<String,BTreeMap<String,Option<String>>>::new();
     if !config.join("mobile-relay.json").is_file(){return Ok(profiles);}
@@ -71,7 +71,9 @@ pub(crate) fn backup_profiles(config:&Path)->io::Result<BTreeMap<String,BTreeMap
         let Some(peer)=other.as_str().and_then(|id|id.strip_prefix("peer-")).filter(|id|id.len()==32&&id.bytes().all(|b|b.is_ascii_hexdigit()))else{continue;};
         let Some(source)=link["flow"]["proofs"]["source"]["sha256"].as_str()else{continue;};
         let Some(target)=link["flow"]["proofs"]["target"]["sha256"].as_str()else{continue;};
-        profiles.entry(peer.into()).or_default().insert(chat.into(),(source==target).then(||source.to_owned()));
+        let proof=if source==target {Some(source.to_owned())}
+            else {link["flow"]["common"].as_str().map(str::to_owned)};
+        profiles.entry(peer.into()).or_default().insert(chat.into(),proof);
     }
     Ok(profiles)
 }
@@ -226,6 +228,12 @@ mod tests {
         crate::state_store::change(&root,|state| {
             Arc::make_mut(&mut state.links).insert("fixture".into(),json!({"entry":{"id":"shared-chat"},"source":"master","target":format!("peer-{peer}"),"operation":"sync","flow":{"proofs":{"source":{"sha256":"a".repeat(64)},"target":{"sha256":"a".repeat(64)}}}}));Ok(())
         }).unwrap();
+        crate::state_store::change(&root,|state| {
+            let flow=&mut Arc::make_mut(&mut state.links).get_mut("fixture").unwrap()["flow"];
+            flow["initialized"]=json!(true);flow["comparison"]=json!("ready");flow["newer"]=json!("target");
+            flow["common"]=json!("a".repeat(64));flow["proofs"]["target"]["sha256"]=json!("d".repeat(64));Ok(())
+        }).unwrap();
+        assert_eq!(backup_profiles(&root).unwrap()[&peer]["shared-chat"],Some("a".repeat(64)));
         let payload=backup_payload(&root,&peer).unwrap().unwrap();
         assert_ne!(payload["admin_key"],master.admin_key());
         assert_eq!(payload["authorization"]["phones"][&phone]["chats"],json!(["shared-chat"]));

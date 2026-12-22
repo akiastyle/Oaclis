@@ -1,5 +1,5 @@
 <?php
-// index.php v2.11.1036
+// index.php v2.11.1038
 declare(strict_types=1);
 const ORIGIN = 'https://oaclis.krprojects.it';
 const PRIVATE_DIR = __DIR__ . '/../../.ac6d0ce49a137e5490ba0324';
@@ -86,6 +86,8 @@ function mobileGateway(array &$state,string $host,array $input,int $now): string
 function mobileChatAvailable(array $state,string $chat): bool {
     $gateway=$state['mobile_gateway']??[];
     $owner=$gateway['owner']??'master';
+    $seen=$owner==='master'?($gateway['master_seen']??0):($gateway['seen'][$owner]??0);
+    if ($seen<time()-10) return false;
     $dirty=$gateway['dirty'][$chat]['host']??null;
     return ($dirty===null||$dirty===$owner)&&($owner==='master'||isset($gateway['available'][$chat]));
 }
