@@ -1,4 +1,4 @@
-// terminal.rs v1.41.759
+// terminal.rs v1.42.803
 //! Persistent tmux sessions; browser disconnects never stop Codex.
 use crate::{devices::Device, invalid};
 use serde_json::{Value, json};
@@ -149,14 +149,20 @@ struct ConsoleCapture {
     screen: Option<(std::time::Instant, String, String)>,
 }
 impl ConsoleCapture {
-    fn read(&mut self, load: impl FnOnce() -> io::Result<String>) -> io::Result<(String, String)> {
+    fn read(&mut self, fresh: bool, load: impl FnOnce() -> io::Result<String>) -> io::Result<(String, String)> {
         if let Some((at, plain, ansi)) = &self.screen {
-            if at.elapsed() < Duration::from_millis(100) { return Ok((plain.clone(), ansi.clone())); }
+            if !fresh && at.elapsed() < Duration::from_millis(100) { return Ok((plain.clone(), ansi.clone())); }
         }
         let ansi = load()?;
         let plain = sgr().replace_all(&ansi, "").into_owned();
         let (plain, ansi) = bounded_screen(&plain, Some(&ansi));
         let ansi = ansi.unwrap_or_else(||plain.clone());
+        if plain.trim().is_empty() {
+            if let Some((at,previous,styled))=&mut self.screen && !previous.trim().is_empty() {
+                *at=std::time::Instant::now();
+                return Ok((previous.clone(),styled.clone()));
+            }
+        }
         self.screen = Some((std::time::Instant::now(), plain.clone(), ansi.clone()));
         Ok((plain, ansi))
     }
@@ -249,7 +255,6 @@ pub(crate) fn local(value: &Value) -> io::Result<Value> {
         capture.screen=None;
         return Ok(json!({"stopped":true}));
     }
-    if value["action"] != "read" { capture.screen = None; }
     let session=format!("oaclis-{chat}");let target=format!("{session}:0.0");
     match value["action"].as_str().unwrap() {
         "open" => {
@@ -282,7 +287,7 @@ pub(crate) fn local(value: &Value) -> io::Result<Value> {
         _ => {},
     }
     // Capture errors must not broadcast an explicit stop to the other views.
-    let (plain, ansi)=capture.read(|| {
+    let (plain, ansi)=capture.read(value["action"]!="read",|| {
         let screen=tmux(&["capture-pane","-p","-e","-t",&target,"-S","-200"]).map_err(|_|invalid("Collegamento temporaneamente non disponibile. Riprova."))?;
         String::from_utf8(screen).map_err(io::Error::other)
     }).inspect_err(|_|{OPEN_CHATS.get_or_init(Default::default).lock().unwrap().remove(chat);})?;
@@ -370,7 +375,7 @@ mod tests {
     fn stop_ends_only_the_selected_console_session_and_clears_its_capture() {
         let chat=format!("stop-fixture-{}",std::process::id());let session=format!("oaclis-{chat}");
         tmux(&["new-session","-d","-s",&session,"sleep 30"]).unwrap();
-        let lock=session_lock(&chat).unwrap();lock.lock().unwrap().read(||Ok("Old".into())).unwrap();
+        let lock=session_lock(&chat).unwrap();lock.lock().unwrap().read(false,||Ok("Old".into())).unwrap();
         mark_open(&chat,true);
         assert!(active_chats().contains(&chat));
         let result=local(&json!({"chat_id":chat,"action":"stop"}));
@@ -409,10 +414,10 @@ mod tests {
     #[test]
     fn reset_discards_only_the_capture_without_starting_or_stopping_codex() {
         let lock=session_lock("reset-cache-test").unwrap();
-        lock.lock().unwrap().read(||Ok("Old screen".into())).unwrap();
+        lock.lock().unwrap().read(false,||Ok("Old screen".into())).unwrap();
         assert_eq!(local(&json!({"chat_id":"reset-cache-test","action":"reset"})).unwrap(),json!({"ok":true}));
         assert!(lock.lock().unwrap().screen.is_none());
-        assert_eq!(lock.lock().unwrap().read(||Ok("Fresh screen".into())).unwrap().0,"Fresh screen");
+        assert_eq!(lock.lock().unwrap().read(false,||Ok("Fresh screen".into())).unwrap().0,"Fresh screen");
     }
     #[test]
     fn unchanged_screen_omits_text_but_input_and_style_changes_send_it() {
@@ -426,23 +431,34 @@ mod tests {
     #[test]
     fn capture_reuses_recent_screen_and_invalidation_reads_again() {
         let mut capture = super::ConsoleCapture::default();
-        assert_eq!(capture.read(||Ok("\x1b[31mfirst".into())).unwrap().0, "first");
-        assert_eq!(capture.read(||panic!("duplicate capture")).unwrap().0, "first");
-        capture.screen = None;
-        assert_eq!(capture.read(||Ok("second".into())).unwrap().0, "second");
+        assert_eq!(capture.read(false,||Ok("\x1b[31mfirst".into())).unwrap().0, "first");
+        assert_eq!(capture.read(false,||panic!("duplicate capture")).unwrap().0, "first");
+        assert_eq!(capture.read(true,||Ok("second".into())).unwrap().0, "second");
         capture.screen.as_mut().unwrap().0 -= std::time::Duration::from_secs(1);
-        assert_eq!(capture.read(||Ok("third".into())).unwrap().0, "third");
+        assert_eq!(capture.read(false,||Ok("third".into())).unwrap().0, "third");
+    }
+
+    #[test]
+    fn transient_blank_capture_preserves_the_last_visible_screen() {
+        let mut capture=super::ConsoleCapture::default();
+        let original=capture.read(false,||Ok("\x1b[32mVisible\x1b[0m".into())).unwrap();
+        assert_eq!(capture.read(true,||Ok(" \n\n".into())).unwrap(),original);
+        capture.screen.as_mut().unwrap().0 -= std::time::Duration::from_secs(1);
+        assert_eq!(capture.read(false,||Ok("\n".repeat(36))).unwrap(),original);
+        assert_eq!(capture.read(true,||Ok("Next".into())).unwrap().0,"Next");
+        capture.screen=None;
+        assert!(capture.read(false,||Ok("\n".into())).unwrap().0.trim().is_empty());
     }
 
     #[test]
     fn shared_capture_bounds_unicode_and_excessive_styling_before_caching() {
         let mut capture=super::ConsoleCapture::default();
         let input=format!("{}{}", "\x1b[31m".repeat(6000), "尾🙂".repeat(9000));
-        let (plain,ansi)=capture.read(||Ok(input)).unwrap();
+        let (plain,ansi)=capture.read(false,||Ok(input)).unwrap();
         assert_eq!(plain.chars().count(),14000);
         assert!(ansi.len()<=24000 || ansi==plain);
         assert_eq!(super::sgr().replace_all(&ansi,""),plain);
-        assert_eq!(capture.read(||panic!("capture should be cached")).unwrap(),(plain,ansi));
+        assert_eq!(capture.read(false,||panic!("capture should be cached")).unwrap(),(plain,ansi));
     }
 
     use super::*;
