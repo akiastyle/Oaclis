@@ -1,4 +1,4 @@
-// link_flow.rs v1.25.492
+// link_flow.rs v1.26.523
 //! Link lifecycle: compare immutable proofs, persist intent, never transfer from a poll.
 use crate::{devices::Device, environment, invalid, catalog};
 use serde_json::{Value, json};
@@ -129,14 +129,38 @@ fn match_modules(link: &Value, flow: &mut Value, source: Option<&Value>, target:
         else if errors.is_empty() {Value::Null} else {json!(errors.join(" · "))};
 }
 
+fn match_mounted_paths(config:&Path,device:&Device,local:&mut Value,remote:&mut Value)->io::Result<()> {
+    let local_home=std::path::PathBuf::from(local["analysis"]["manifest"]["home"].as_str().unwrap_or(""));
+    let remote_home=std::path::PathBuf::from(remote["analysis"]["manifest"]["home"].as_str().unwrap_or(""));
+    let Some(remote_items)=remote["sync_data"]["paths"]["items"].as_array_mut() else {return Ok(());};
+    let Some(local_items)=local["sync_data"]["paths"]["items"].as_array_mut() else {return Ok(());};
+    let mut matched=false;
+    for item in remote_items.iter_mut() {
+        let Some(path)=item["path"].as_str().map(std::path::PathBuf::from) else {continue;};
+        let Some(mounted)=environment::mounted_project(config,device,&path) else {continue;};
+        let local_path=path.strip_prefix(&remote_home).map(|p|local_home.join(p)).unwrap_or_else(|_|path.clone());
+        let Some(local_item)=local_items.iter_mut().find(|i|i["path"]==json!(local_path)) else {continue;};
+        let (a,b)=if std::fs::canonicalize(&local_path).ok().zip(std::fs::canonicalize(&mounted).ok()).is_some_and(|(a,b)|a==b) {
+            ("shared".into(),"shared".into())
+        } else {crate::rules::mounted_signatures(&local_path,&mounted)?};
+        local_item["sha256"]=json!(a);
+        item["sha256"]=json!(b);
+        matched=true;
+    }
+    if matched && local_items.iter().all(|i|i["sha256"].is_string()) {local["sync_data"]["paths"]["status"]=json!("ready");}
+    if matched && remote_items.iter().all(|i|i["sha256"].is_string()) {remote["sync_data"]["paths"]["status"]=json!("ready");}
+    Ok(())
+}
+
 pub(crate) fn inspect(config: &Path, codex: &Path, device: &Device, link: &Value, catalogs: &mut catalog::Catalogs) -> io::Result<Value> {
     if link["entry"]["engine"]=="llamacpp" {return Err(invalid("Il trasferimento degli archivi llama.cpp non è ancora disponibile"));}
     let id = link["entry"]["id"].as_str().ok_or_else(||invalid("Chat richiesta"))?;
     let find = |list: &[Value]| list.iter().find(|chat|chat["id"] == id).cloned();
-    let local = find(catalog::cached(catalogs, "master", || catalog::local_at(codex, config))?);
-    let remote = find(catalog::cached(catalogs, &device.id, || {
+    let mut local = find(catalog::cached(catalogs, "master", || catalog::local_at(codex, config))?);
+    let mut remote = find(catalog::cached(catalogs, &device.id, || {
         serde_json::from_value(catalog::remote(device)?["chats"].clone()).map_err(io::Error::other)
     })?);
+    if link["scopes"]["paths"]!=false {if let (Some(local),Some(remote))=(&mut local,&mut remote) {match_mounted_paths(config,device,local,remote)?;}}
     let (source,target) = if link["source"] == "master" { (local,remote) } else { (remote,local) };
     let stamp = |chat: &Option<Value>| chat.as_ref().map(|chat|json!([chat["path"],chat["bytes"],chat["modified_ns"]])).unwrap_or(Value::Null);
     let signatures = json!({"source":stamp(&source),"target":stamp(&target)});
@@ -177,6 +201,7 @@ pub(crate) fn request(link: &Value, flow: &Value) -> io::Result<Value> {
     if reverse && link["operation"] != "sync" { return Err(invalid("Direzione opposta al trasferimento previsto")); }
     let mut scopes=link["scopes"].clone();
     scopes["apps"]=json!(false);
+    for module in ["chat","paths"] {if flow["modules"][module]["changed"]==false {scopes[module]=json!(false);}}
     Ok(json!({"chat_id":link["entry"]["id"],"source_device_id":if reverse {&link["target"]} else {&link["source"]},
       "device_id":if reverse {&link["source"]} else {&link["target"]},"operation":"send","scopes":scopes,
       "modules":flow["modules"],"link_key":key(link)?,"generation":flow["generation"]}))
@@ -369,6 +394,8 @@ mod tests {
         let flow=json!({"phase":"ready","newer":"target","generation":"one"});
         let run=request(&link,&flow).unwrap();
         assert_eq!(run["source_device_id"],"peer");assert_eq!(run["device_id"],"master");assert_eq!(run["scopes"]["apps"],false);assert_eq!(run["operation"],"send");
+        let mut chat_only=flow.clone();chat_only["modules"]=json!({"chat":{"changed":true},"paths":{"changed":false}});
+        assert_eq!(request(&link,&chat_only).unwrap()["scopes"],json!({"chat":true,"paths":false,"apps":false}));
         link["operation"]=json!("send");assert!(request(&link,&flow).is_err());
         assert!(request(&link,&json!({"phase":"conflict"})).is_err());
     }

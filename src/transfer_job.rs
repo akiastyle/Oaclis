@@ -1,4 +1,4 @@
-// transfer_job.rs v2.30.1778
+// transfer_job.rs v2.30.1780
 //! Executes an authorized transfer; independent of routes and scheduling.
 use crate::{catalog::{local as catalog,remote as remote_catalog},devices,environment,invalid,rules};
 use serde_json::{Value,json};
@@ -234,7 +234,7 @@ pub(crate) fn start(v: Value, codex: &Path, config: &Path, job: &Arc<Mutex<Value
                 thread::scope(|scope| -> io::Result<Value> {
                 let paths_worker = manifest.as_ref().map(|manifest| scope.spawn(|| {
                     let result = environment::execute(
-                        &device,manifest,&Value::Null,scopes,incoming,
+                        &transfer_config,&device,manifest,&Value::Null,scopes,incoming,
                         v["operation"].as_str().unwrap_or("copy"),
                         &project_state,
                         |target,path| crate::path_access::ensure(target,path,&job),

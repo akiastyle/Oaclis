@@ -1,4 +1,4 @@
-// environment.rs v1.24.897
+// environment.rs v1.25.951
 //! Chat environment analysis and destination preparation, independent of the UI.
 use crate::{
     devices::{self, Device},
@@ -269,6 +269,26 @@ fn digest(value: &impl Serialize) -> io::Result<String> {
         .collect())
 }
 
+/// Resolve an SSHFS mount of this paired device's project directory.
+pub(crate) fn mounted_project(config:&Path,device:&Device,remote:&Path)->Option<PathBuf> {
+    let connections=crate::ssh_settings::connections(config,&json!([device])).ok()?;
+    let settings=&connections[&device.id];
+    let host=settings["address"].as_str()?;
+    let user=settings["user"].as_str()?;
+    let prefix=format!("{user}@{host}:");
+    let alias=format!("{}:",device.ssh_alias);
+    let decode=|s:&str|s.replace("\\040"," ").replace("\\011","\t").replace("\\134","\\");
+    fs::read_to_string("/proc/self/mounts").ok()?.lines().filter_map(|line|{
+        let mut fields=line.split_whitespace();
+        let source=decode(fields.next()?);
+        let target=PathBuf::from(decode(fields.next()?));
+        if fields.next()? != "fuse.sshfs" {return None;}
+        let root=Path::new(source.strip_prefix(&prefix).or_else(||source.strip_prefix(&alias))?);
+        let relative=remote.strip_prefix(root).ok()?;
+        Some((root.components().count(),target.join(relative)))
+    }).max_by_key(|(depth,_)|*depth).map(|(_,path)|path)
+}
+
 const PROJECT_EXCLUDES: &[&str] = &[".git", ".ssh", ".codex", "node_modules", "target", "__pycache__", ".venv", "venv", ".venv-*", "venv-*", ".cache", ".config", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox",
     "gpg*.txt", ".env", ".env.*", ".htaccess", ".oaclis-*", "*.pem", "*.key", "*.pyc"];
 
@@ -322,19 +342,35 @@ fn destination_links(device: &Device, incoming: bool, root:&Path, relative:&Path
     Ok(links)
 }
 
-fn transfer_paths(device: &Device, paths: &[PathBuf], incoming: bool, state: &Path, source: &Path, target: &Path,
+fn transfer_paths(config:&Path, device: &Device, paths: &[PathBuf], incoming: bool, state: &Path, source: &Path, target: &Path,
     notify: &mut impl FnMut(Value)) -> io::Result<()> {
     if paths.is_empty() { return Ok(()); }
     device.validate()?;
     let mut list = staging::StagedFile::new(state)?;
     let mut protected=Vec::new();
+    let mut selected=false;
     for path in paths {
         validate_absolute(path)?;
         let relative=path.strip_prefix(source).map_err(io::Error::other)?;
-        protected.extend(destination_links(device,incoming,target,relative)?);
-        list.file.write_all(relative.as_os_str().as_encoded_bytes())?;
-        list.file.write_all(b"/\0")?;
+        let destination=target.join(relative);
+        let (local,remote)=if incoming {(&destination,path)} else {(path,&destination)};
+        if let Some(mounted)=mounted_project(config,device,remote) {
+            if fs::canonicalize(local).ok().zip(fs::canonicalize(&mounted).ok()).is_some_and(|(a,b)|a==b) {continue;}
+            for file in rules::project_files(local)? {
+                let counterpart=mounted.join(&file);
+                if !crate::environment_setup::unlinked(&counterpart) || incoming && !counterpart.is_file() {continue;}
+                list.file.write_all(relative.join(file).as_os_str().as_encoded_bytes())?;
+                list.file.write_all(b"\0")?;
+                selected=true;
+            }
+        } else {
+            protected.extend(destination_links(device,incoming,target,relative)?);
+            list.file.write_all(relative.as_os_str().as_encoded_bytes())?;
+            list.file.write_all(b"/\0")?;
+            selected=true;
+        }
     }
+    if !selected {return Ok(());}
     list.file.flush()?;
     let mut command = paths_command(device, &list.path, incoming, source, target, &protected);
     crate::state_transport::log(format!("{}: trasferimento file avviato",device.name));
@@ -347,6 +383,7 @@ fn transfer_paths(device: &Device, paths: &[PathBuf], incoming: bool, state: &Pa
 }
 
 pub fn execute(
+    config:&Path,
     device: &Device,
     manifest: &Manifest,
     inventory: &Value,
@@ -378,12 +415,17 @@ pub fn execute(
     target_manifest.fingerprints.clear();
     if scopes.apps { target_manifest.validate()?; } else { target_manifest.validate_paths()?; }
     if scopes.paths {
-        for path in &target_paths { prepare_path(target_device, path)?; }
+        for (source,path) in manifest.paths.iter().zip(&target_paths) {
+            let (local,remote)=if incoming {(path,source)} else {(source,path)};
+            if mounted_project(config,device,remote).is_some_and(|mounted|
+                fs::canonicalize(local).ok().zip(fs::canonicalize(mounted).ok()).is_some_and(|(a,b)|a==b)) {continue;}
+            prepare_path(target_device,path)?;
+        }
         let (home_paths, absolute_paths): (Vec<_>, Vec<_>) = manifest.paths.iter().cloned().partition(|p| p.starts_with(&manifest.home));
         let groups: Vec<_> = [(home_paths, manifest.home.as_path(), target_home.as_path()), (absolute_paths, Path::new("/"), Path::new("/"))]
             .into_iter().filter(|(paths, _, _)| !paths.is_empty()).collect();
         for (index, (paths, source, target)) in groups.iter().enumerate() {
-            transfer_paths(device, paths, incoming, state, source, target, &mut |mut progress| {
+            transfer_paths(config, device, paths, incoming, state, source, target, &mut |mut progress| {
                 progress["index"] = json!(index + 1);
                 progress["total"] = json!(groups.len());
                 notify(progress);

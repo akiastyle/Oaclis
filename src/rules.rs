@@ -1,4 +1,4 @@
-// rules.rs v1.19.639
+// rules.rs v1.22.698
 use crate::{
     devices::{self, Device},
     invalid, open_regular,
@@ -177,8 +177,7 @@ fn local_files(rule: &Rule, directory: &Path, files: &mut BTreeSet<PathBuf>, pro
     }
     Ok(())
 }
-/// Size only the files selected by the existing transfer policy; do not hash contents.
-pub(crate) fn selected_size(root: &Path) -> io::Result<(u64, u64)> {
+pub(crate) fn project_files(root: &Path) -> io::Result<BTreeSet<PathBuf>> {
     let rule = Rule { id:"preparation".into(), name:"Preparazione".into(), device_id:"master".into(),
         local_root:root.into(), remote_root:root.into(), operation:Operation::Copy,
         direction:Direction::Send, include:vec![], exclude:vec![] };
@@ -186,8 +185,14 @@ pub(crate) fn selected_size(root: &Path) -> io::Result<(u64, u64)> {
     for ancestor in root.ancestors() {
         if !ancestor.symlink_metadata()?.is_dir() { return Err(invalid("Cartella sorgente non regolare o link")); }
     }
-    let mut files = BTreeSet::new();
-    local_files(&rule, root, &mut files, true)?;
+    let mut files=BTreeSet::new();
+    local_files(&rule,root,&mut files,true)?;
+    Ok(files)
+}
+
+/// Size only the files selected by the existing transfer policy; do not hash contents.
+pub(crate) fn selected_size(root: &Path) -> io::Result<(u64, u64)> {
+    let files=project_files(root)?;
     let mut bytes = 0u64;
     for file in &files {
         let metadata = root.join(file).symlink_metadata()?;
@@ -199,15 +204,7 @@ pub(crate) fn selected_size(root: &Path) -> io::Result<(u64, u64)> {
 
 /// Compare names, sizes and modification times, matching rsync's quick check.
 pub(crate) fn selected_snapshot(root: &Path) -> io::Result<serde_json::Value> {
-    let rule = Rule { id:"snapshot".into(), name:"Snapshot".into(), device_id:"master".into(),
-        local_root:root.into(), remote_root:root.into(), operation:Operation::Copy,
-        direction:Direction::Send, include:vec![], exclude:vec![] };
-    rule.validate()?;
-    for ancestor in root.ancestors() {
-        if !ancestor.symlink_metadata()?.is_dir() { return Err(invalid("Cartella sorgente non regolare o link")); }
-    }
-    let mut files=BTreeSet::new();
-    local_files(&rule,root,&mut files,true)?;
+    let files=project_files(root)?;
     let mut digest=Sha256::new();
     let mut bytes=0u64;
     for relative in &files {
@@ -218,6 +215,27 @@ pub(crate) fn selected_snapshot(root: &Path) -> io::Result<serde_json::Value> {
     }
     Ok(serde_json::json!({"path":root,"bytes":bytes,"files":files.len(),
         "sha256":digest.finalize().iter().map(|b|format!("{b:02x}")).collect::<String>()}))
+}
+
+/// A mounted peer tree already supplies remote-only files. Compare the physical local files with their counterparts.
+pub(crate) fn mounted_signatures(local:&Path,mounted:&Path)->io::Result<(String,String)> {
+    if !mounted.metadata()?.is_dir() {return Err(invalid("Cartella condivisa non disponibile"));}
+    let mut a=Sha256::new();
+    let mut b=Sha256::new();
+    for relative in project_files(local)? {
+        let remote=mounted.join(&relative);
+        if !crate::environment_setup::unlinked(&remote) {continue;}
+        let meta=local.join(&relative).symlink_metadata()?;
+        let stamp=|m:&fs::Metadata|->io::Result<_>{Ok((m.len(),m.modified()?.duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?.as_secs()))};
+        a.update(serde_json::to_vec(&(&relative,stamp(&meta)?))?);
+        match remote.symlink_metadata() {
+            Ok(m) if m.is_file()=>b.update(serde_json::to_vec(&(&relative,stamp(&m)?))?),
+            Ok(_)=>{},
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(e),
+        }
+    }
+    Ok((a.finalize().iter().map(|b|format!("{b:02x}")).collect(),b.finalize().iter().map(|b|format!("{b:02x}")).collect()))
 }
 
 fn reserved_path(path: &Path) -> bool {
@@ -492,6 +510,21 @@ mod tests {
         assert!(r.validate().is_err());
         r.direction = Direction::Send;
         assert!(r.validate().is_ok());
+    }
+    #[test]
+    fn mounted_project_ignores_remote_only_files_and_compares_local_files() {
+        let root=std::env::temp_dir().join(format!("oaclis-mounted-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let local=root.join("local");let remote=root.join("remote");
+        fs::create_dir_all(&local).unwrap();fs::create_dir_all(remote.join("shared")).unwrap();
+        fs::write(local.join("source"),"source").unwrap();
+        fs::hard_link(local.join("source"),remote.join("source")).unwrap();
+        fs::write(remote.join("model.gguf"),"remote model").unwrap();
+        fs::write(remote.join("shared/data"),"shared data").unwrap();
+        std::os::unix::fs::symlink(remote.join("shared"),local.join("shared")).unwrap();
+        let (a,b)=mounted_signatures(&local,&remote).unwrap();assert_eq!(a,b);
+        fs::remove_file(remote.join("source")).unwrap();fs::write(remote.join("source"),"changed").unwrap();
+        let (a,b)=mounted_signatures(&local,&remote).unwrap();assert_ne!(a,b);
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn local_scan_skips_cache_and_rejects_selected_symlinks() {
